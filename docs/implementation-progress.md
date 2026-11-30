@@ -11,18 +11,23 @@ earlier submission still requires operator resolution.
 The default route list is empty. Invoicing needs a consumer deployment and
 an end-to-end test before the route can be activated. [Outcome contract](provider-delivery-receipts.md#definitive-submission-outcomes)
 
-PR #17 delivered the producer at `f7376907c25a614e05fddcb8f79beccb58af964a`.
-The production health check verified that commit, and the package workflow
-published and verified Notification.Contracts 2.0.26.
-[Production run](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46424935990) ·
-[Package run](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46424935996)
+PR #17 deployed the producer at `f7376907c25a614e05fddcb8f79beccb58af964a`.
+Both deployed TEST suites passed 15 runtime checks, the storage suite passed
+22 cases, and production verified the deployed commit with a read-only health
+check. NuGet published Contracts `2.0.26` from the same commit.
+[PR #17](https://github.com/niobium-nz/Niobium.Notification/pull/17) · [Production run](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46424935990) · [Package verification](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46424935996) · [Contracts package](https://www.nuget.org/packages/Niobium.Notification.Contracts/2.0.26)
+
+The queue provisioning parameters prepare the Invoicing receiver's destination
+before channel activation. Local Bicep evaluations cover the environment
+defaults and empty or explicit queue overrides.
 
 The generic TEST fixture checks the committed missing-template outcome and
 an exact replay through the real broker. Local verification passed 292
 application cases and 22 Table and Blob cases with zero skips and 97.76%
 authored line coverage. Parameter evaluation scoped the new fixture route
-to TEST. Live verification of this fixture is pending.
-[Failure fixture](provider-delivery-receipts.md#definitive-submission-outcomes)
+to TEST. The initial verified feature revision passed 17 candidate and 15
+trusted deployed cases on the second attempt.
+[Failure fixture](provider-delivery-receipts.md#definitive-submission-outcomes) · [Earlier Azure TEST run](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46465142589/attempts/2)
 
 ## Provider receipts and operator scope (25 November 2026, Pacific/Auckland)
 
