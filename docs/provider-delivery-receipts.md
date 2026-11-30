@@ -134,6 +134,10 @@ named queue after the consumer is ready. These queues use the
 configuration as delivery receipts. The default route list is empty. A failed
 publication propagates so broker redelivery can retry it.
 
+The service parameters provision `notificationsubmissionfailureevent-invoicing`
+in test and production. This lets the consumer deployment grant queue-scoped
+receiver access before Notification enables the `Invoice` channel route.
+
 ## Required environment configuration
 
 In both GitHub environments, `test` and `prod`, set the environment secret

@@ -11,6 +11,16 @@ earlier submission still requires operator resolution.
 The default route list is empty. Invoicing needs a consumer deployment and
 an end-to-end test before the route can be activated. [Outcome contract](provider-delivery-receipts.md#definitive-submission-outcomes)
 
+PR #17 deployed the producer at `f7376907c25a614e05fddcb8f79beccb58af964a`.
+Both deployed TEST suites passed 15 runtime checks, the storage suite passed
+22 cases, and production verified the deployed commit with a read-only health
+check. NuGet published Contracts `2.0.26` from the same commit.
+[PR #17](https://github.com/niobium-nz/Niobium.Notification/pull/17) · [Production run](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46424935990) · [Contracts package](https://www.nuget.org/packages/Niobium.Notification.Contracts/2.0.26)
+
+The queue provisioning parameters prepare the Invoicing receiver's destination
+before channel activation. Local Bicep evaluations cover the environment
+defaults and empty or explicit queue overrides.
+
 ## Provider receipts and operator scope (25 November 2026, Pacific/Auckland)
 
 The owner configured Resend endpoints and signing bundles for `test` and `prod`.
