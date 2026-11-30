@@ -33,6 +33,10 @@ type NotificationDeliveryRoute = {
 @maxLength(32)
 param notificationDeliveryRoutes NotificationDeliveryRoute[] = []
 
+@description('Explicit channel to queue routes for definitive submission outcomes.')
+@maxLength(32)
+param notificationSubmissionFailureRoutes NotificationDeliveryRoute[] = []
+
 @description('Names of storage tables, separated by comma.')
 param storageTableNames string = ''
 
@@ -57,10 +61,11 @@ module sharedManagedIdentity 'br/public:avm/res/managed-identity/user-assigned-i
 
 var serviceBusNamespaceName = '${appShortName}-${abbrs.serviceBusNamespaces}${environmentName}'
 var routedReceiptQueueNames = [for route in notificationDeliveryRoutes: route.queue]
+var routedFailureQueueNames = [for route in notificationSubmissionFailureRoutes: route.queue]
 module serviceBus 'service-bus.bicep' = {
   params: {
     serviceBusNamespaceName: serviceBusNamespaceName
-    serviceBusQueueNames: union(empty(serviceBusQueueNames) ? [] : split(serviceBusQueueNames, ','), routedReceiptQueueNames)
+    serviceBusQueueNames: union(empty(serviceBusQueueNames) ? [] : split(serviceBusQueueNames, ','), routedReceiptQueueNames, routedFailureQueueNames)
   }
 }
 var serviceBusSettings = [ 
@@ -79,6 +84,10 @@ var serviceBusSettings = [
     {
         name: 'NOTIFICATIONDELIVERYROUTINGOPTIONS__ROUTESJSON'
         value: string(notificationDeliveryRoutes)
+    }
+    {
+        name: 'NOTIFICATIONDELIVERYROUTINGOPTIONS__SUBMISSIONFAILUREROUTESJSON'
+        value: string(notificationSubmissionFailureRoutes)
     }
 ]
 

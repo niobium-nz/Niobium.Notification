@@ -116,6 +116,46 @@ public sealed class ConcurrentRecoveryTests
         await scenario.AssertSuppressedAfterWindowAsync(2);
     }
 
+    [TestMethod]
+    [DataRow(NotificationSubmissionFailureKind.TemplateMissing, 0)]
+    [DataRow(NotificationSubmissionFailureKind.ProviderRejected, 1)]
+    public async Task Restart_ReplaysCommittedFailureEvidenceWithoutAnotherSubmission(NotificationSubmissionFailureKind kind, int expectedCalls)
+    {
+        await using LocalStorageFixture storage = new();
+        await storage.InitializeAsync();
+        using Scenario scenario = new(storage, (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)));
+        NotificationSubmission identity = NotificationSubmission.Create(scenario.Request);
+        if (kind == NotificationSubmissionFailureKind.TemplateMissing)
+            await storage.Domain(identity.Tenant, identity.ID).RegisterAsync(identity, payload: null);
+        else
+            await scenario.RegisterAsync();
+
+        List<MessagingEntry<NotificationSubmissionFailureEvent>> published = [];
+        Mock<INotificationDeliveryRoutes> routes = new(MockBehavior.Strict);
+        routes.Setup(r => r.HasSubmissionFailureRoute(scenario.Request.Channel)).Returns(true);
+        routes.Setup(r => r.PublishAsync(It.IsAny<MessagingEntry<NotificationSubmissionFailureEvent>>(), It.IsAny<CancellationToken>()))
+            .Returns((MessagingEntry<NotificationSubmissionFailureEvent> message, CancellationToken _) =>
+            {
+                published.Add(message);
+                return published.Count == 1 ? Task.FromException(new IOException("Lost broker acknowledgement.")) : Task.CompletedTask;
+            });
+
+        await Assert.ThrowsExactlyAsync<IOException>(() => scenario.Flow(routes: routes.Object).RunAsync(scenario.Request, isFirstDelivery: true));
+        NotificationSubmission committed = await scenario.StoredAsync();
+        Assert.AreEqual((int)SubmissionState.Failed, committed.StateCode);
+        Assert.AreEqual(expectedCalls, committed.Attempts);
+        await scenario.Flow(routes: routes.Object).RunAsync(scenario.Request, isFirstDelivery: false);
+
+        Assert.HasCount(2, published);
+        Assert.AreEqual(published[0].ID, published[1].ID);
+        Assert.AreEqual(published[0].Body, published[1].Body);
+        Assert.AreEqual(kind, published[0].Value.Kind);
+        Assert.AreEqual(committed.Timestamp, published[0].Value.OccurredAt);
+        Assert.AreEqual(scenario.Request.ID, published[0].Value.NotificationID);
+        Assert.AreEqual(committed, await scenario.StoredAsync());
+        Assert.AreEqual(expectedCalls, scenario.Calls.Count);
+    }
+
     private static async Task<Exception?> Capture(Func<Task> action)
     {
         try { await action(); return null; }
@@ -192,8 +232,8 @@ public sealed class ConcurrentRecoveryTests
                 From = "sender@example.invalid", To = Request.Destination!, Subject = "Frozen subject", Body = "<p>Frozen content</p>",
             }));
 
-        public DurableNotificationFlow Flow(IRepository<NotificationSubmission>? repository = null)
-            => new(renderer, storage.Domains(repository), provider, queue.Object, Clock, new NotificationRetryPolicy());
+        public DurableNotificationFlow Flow(IRepository<NotificationSubmission>? repository = null, INotificationDeliveryRoutes? routes = null)
+            => new(renderer, storage.Domains(repository), provider, queue.Object, Clock, new NotificationRetryPolicy(), routes ?? Mock.Of<INotificationDeliveryRoutes>());
 
         public async Task<NotificationSubmission> StoredAsync()
             => (await storage.Repository().RetrieveAsync(Partition, ID))!;

@@ -138,6 +138,24 @@ namespace Niobium.Notification.Delivery
             return Status(saved);
         }
 
+        internal async Task<NotificationSubmissionFailureEvent?> ReadFailureAsync(NotificationSubmission request,
+            CancellationToken cancellationToken)
+        {
+            // Reload the committed row and its service timestamp after a terminal write.
+            await this.ReloadAsync(cancellationToken);
+            NotificationSubmission entry = await this.GetEntityAsync(cancellationToken);
+            this.ValidateIdentity(entry);
+            Validate(entry, request);
+            return Status(entry) switch
+            {
+                { State: SubmissionState.Failed, Outcome: SubmissionOutcome.TemplateMissing } =>
+                    entry.CreateFailureEvent(NotificationSubmissionFailureKind.TemplateMissing),
+                { State: SubmissionState.Failed, Outcome: SubmissionOutcome.Rejected } =>
+                    entry.CreateFailureEvent(NotificationSubmissionFailureKind.ProviderRejected),
+                _ => null,
+            };
+        }
+
         private static SubmissionStatus Status(NotificationSubmission entry)
             => new((SubmissionState)entry.StateCode, (SubmissionOutcome)entry.OutcomeCode);
 

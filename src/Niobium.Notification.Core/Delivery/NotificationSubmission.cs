@@ -89,6 +89,26 @@ namespace Niobium.Notification.Delivery
 
         public Guid GetTenantID() => Guid.ParseExact(this.Tenant, "N");
 
+        internal NotificationSubmissionFailureEvent? CreateFailureEvent(NotificationSubmissionFailureKind failure)
+        {
+            if (this.Version != CurrentVersion || String.IsNullOrEmpty(this.Operation) || String.IsNullOrEmpty(this.Channel))
+                return null;
+            if (this.Timestamp is not DateTimeOffset recorded || recorded == default
+                || !Guid.TryParseExact(this.WriteID, "N", out Guid write) || write == Guid.Empty)
+                throw new ApplicationException(InternalError.Conflict, "Failure evidence requires a verified submission write.");
+
+            return new NotificationSubmissionFailureEvent
+            {
+                ID = Hash($"submission-failure-v1/{this.Tenant}/{this.ID}/{this.WriteID}"),
+                Tenant = this.GetTenantID(),
+                NotificationID = this.Operation,
+                SubmissionID = this.ID,
+                Channel = this.Channel,
+                Kind = failure,
+                OccurredAt = recorded.ToUniversalTime(),
+            };
+        }
+
         private static string CreatePayloadName(string tenant, string id) => $"{tenant}/{id}/{Guid.NewGuid():N}.json";
 
         private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

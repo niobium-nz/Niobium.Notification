@@ -70,6 +70,59 @@ public sealed class ServiceBusNotificationDeliveryRoutesTests
     }
 
     [TestMethod]
+    public async Task SubmissionOutcomeUsesOnlyItsDedicatedQueueAndPreservesTheTypedEnvelope()
+    {
+        const string failureQueue = "notificationsubmissionfailureevent-first";
+        NotificationDeliveryRoutingOptions options = new()
+        {
+            RoutesJson = """[{"channel":"Notice","queue":"notificationdeliveryevent-first"}]""",
+            SubmissionFailureRoutesJson = """[{"channel":"Notice","queue":"notificationsubmissionfailureevent-first"}]""",
+        };
+        Mock<ServiceBusClient> bus = new(MockBehavior.Strict);
+        Mock<ServiceBusSender> sender = new(MockBehavior.Strict);
+        ServiceBusMessage? submitted = null;
+        sender.Setup(s => s.SendMessageAsync(It.IsAny<ServiceBusMessage>(), It.IsAny<CancellationToken>()))
+            .Callback<ServiceBusMessage, CancellationToken>((message, _) => submitted = message)
+            .Returns(Task.CompletedTask);
+        bus.Setup(b => b.CreateSender(failureQueue)).Returns(sender.Object);
+        bus.Setup(b => b.DisposeAsync()).Returns(ValueTask.CompletedTask);
+        await using ServiceBusNotificationDeliveryRoutes routes = new(options, () => bus.Object);
+
+        Assert.IsFalse(routes.HasSubmissionFailureRoute("notice"));
+        Assert.IsTrue(routes.HasSubmissionFailureRoute("Notice"));
+        MessagingEntry<NotificationSubmissionFailureEvent> entry = new()
+        {
+            ID = "synthetic-failure-event",
+            Value = new NotificationSubmissionFailureEvent
+            {
+                ID = "synthetic-failure-event",
+                Tenant = Guid.NewGuid(),
+                NotificationID = "synthetic-notification",
+                SubmissionID = "synthetic-submission",
+                Channel = "Notice",
+                Kind = NotificationSubmissionFailureKind.TemplateMissing,
+                OccurredAt = new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero),
+            },
+        };
+        await routes.PublishAsync(entry, CancellationToken.None);
+        Assert.IsNotNull(submitted);
+        Assert.AreEqual(entry.ID, submitted.MessageId);
+        Assert.AreEqual(entry.Body, submitted.Body.ToString());
+        Assert.AreEqual(entry.Type, submitted.ApplicationProperties["Content-Type"]);
+        bus.Verify(b => b.CreateSender(failureQueue), Times.Once);
+    }
+
+    [TestMethod]
+    public void SubmissionOutcomeCannotShareAReceiptQueue()
+    {
+        NotificationDeliveryRoutingOptions options = new()
+        {
+            SubmissionFailureRoutesJson = """[{"channel":"Notice","queue":"notificationdeliveryevent-first"}]""",
+        };
+        Assert.ThrowsExactly<InvalidOperationException>(() => options.ReadSubmissionFailureRoutes());
+    }
+
+    [TestMethod]
     [DataRow("null")]
     [DataRow("[null]")]
     [DataRow("[{")]

@@ -1,5 +1,16 @@
 # Notification reliability implementation ledger
 
+## Definitive submission outcomes (1 December 2026, Pacific/Auckland)
+
+The Notification producer can report a missing template or a definitive
+first-attempt provider rejection to an explicitly configured channel queue.
+The event is based on the committed submission, and redelivery uses the
+same ID and failure time after a lost queue acknowledgement. An uncertain
+earlier submission still requires operator resolution.
+
+The default route list is empty. Invoicing needs a consumer deployment and
+an end-to-end test before the route can be activated. [Outcome contract](provider-delivery-receipts.md#definitive-submission-outcomes)
+
 ## Provider receipts and operator scope (25 November 2026, Pacific/Auckland)
 
 The owner configured Resend endpoints and signing bundles for `test` and `prod`.
