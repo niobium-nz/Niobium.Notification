@@ -128,6 +128,16 @@ deduplicates by event ID. The event carries the original operation, tenant,
 submission, channel, classification and stored failure time. The definitive
 outcome contract is separate from provider receipt evidence.
 
+The generic deployed fixture verifies a missing template for its owned tenant
+and the `TestSubmissionFailure` channel. It uses the approved test recipient.
+The committed submission has zero provider attempts and produces a correlated
+event on the dedicated TEST queue `notificationsubmissionfailureevent-test-verify`.
+An exact command replay produces the same event identity and timestamp at a new
+queue sequence position while retaining the committed row's ETag. The harness
+peeks using the queue-scoped Listen permission and retains the durable record
+for broker recovery. This evidence covers the Notification publisher through
+the real broker. Consumer projection is verified in the consuming service.
+
 Configure `notificationSubmissionFailureRoutes` with an explicit channel and
 named queue after the consumer is ready. These queues use the
 `notificationsubmissionfailureevent-` prefix and the same Service Bus sender

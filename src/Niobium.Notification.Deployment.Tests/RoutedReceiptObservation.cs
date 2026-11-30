@@ -50,8 +50,25 @@ internal static class RoutedReceiptObservation
         return message.SequenceNumber;
     }
 
-    internal static async Task ObserveAsync(ServiceBusReceiver reader, long nextSequence, string eventID, NotifyCommand command,
+    internal static Task ObserveAsync(ServiceBusReceiver reader, long nextSequence, string eventID, NotifyCommand command,
         string submissionID, string providerID, CancellationToken cancellationToken)
+        => ObserveAsync<NotificationDeliveryEvent>(reader, nextSequence, eventID,
+            route => route.ID == eventID && route.Tenant == command.Tenant
+                && route.NotificationID == command.ID && route.Channel == command.Channel
+                && route.SubmissionID == submissionID && route.ProviderMessageID == providerID
+                && route.Provider == "resend" && route.Kind == NotificationDeliveryKind.Delivered,
+            "live_routed_receipt", cancellationToken);
+
+    internal static Task ObserveFailureAsync(ServiceBusReceiver reader, long nextSequence,
+        NotificationSubmissionFailureEvent expected, CancellationToken cancellationToken)
+        => ObserveAsync<NotificationSubmissionFailureEvent>(reader, nextSequence, expected.ID,
+            route => route.ID == expected.ID && route.Tenant == expected.Tenant
+                && route.NotificationID == expected.NotificationID && route.Channel == expected.Channel
+                && route.SubmissionID == expected.SubmissionID && route.Kind == expected.Kind
+                && route.OccurredAt == expected.OccurredAt, "live_routed_failure", cancellationToken);
+
+    private static async Task ObserveAsync<T>(ServiceBusReceiver reader, long nextSequence, string eventID,
+        Func<T, bool> matches, string diagnostic, CancellationToken cancellationToken) where T : class
     {
         // Inspect metadata on a bounded, test-only queue. Only this run's exact
         // message ID can authorize reading the event body. Peek never settles it.
@@ -62,18 +79,15 @@ internal static class RoutedReceiptObservation
             IReadOnlyList<ServiceBusReceivedMessage> messages = await reader.PeekMessagesAsync(100, nextSequence, cancellationToken);
             foreach (ServiceBusReceivedMessage message in messages)
             {
-                Require(++examined <= 1000, "live_routed_receipt_scan_limit");
+                Require(++examined <= 1000, diagnostic + "_scan_limit");
                 if (message.MessageId != eventID) continue;
-                Require(message.ContentType == "application/json" && message.Body.ToMemory().Length <= 8192,
-                    "live_routed_receipt_mismatch");
-                NotificationDeliveryEvent? route;
-                try { route = JsonSerializer.Deserialize<NotificationDeliveryEvent>(message.Body.ToMemory().Span, json); }
-                catch (JsonException) { throw new VerificationFailure("live_routed_receipt_mismatch"); }
-                Require(route != null && route.ID == eventID && route.Tenant == command.Tenant
-                    && route.NotificationID == command.ID && route.Channel == command.Channel
-                    && route.SubmissionID == submissionID && route.ProviderMessageID == providerID
-                    && route.Provider == "resend" && route.Kind == NotificationDeliveryKind.Delivered,
-                    "live_routed_receipt_mismatch");
+                Require(message.SequenceNumber >= nextSequence && message.ContentType == "application/json"
+                    && message.Body.ToMemory().Length <= 8192,
+                    diagnostic + "_mismatch");
+                T? route;
+                try { route = JsonSerializer.Deserialize<T>(message.Body.ToMemory().Span, json); }
+                catch (JsonException) { throw new VerificationFailure(diagnostic + "_mismatch"); }
+                Require(route != null && matches(route), diagnostic + "_mismatch");
                 return;
             }
             if (messages.Count != 0)
@@ -81,7 +95,7 @@ internal static class RoutedReceiptObservation
             else
                 await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
         }
-        throw new VerificationFailure("live_routed_receipt_missing");
+        throw new VerificationFailure(diagnostic + "_missing");
     }
 
     private static void Require(bool valid, string code)

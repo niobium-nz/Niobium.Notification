@@ -61,4 +61,42 @@ public sealed class RoutedReceiptObservationTests
         receiver.Setup(r => r.PeekMessageAsync(0, CancellationToken.None)).ReturnsAsync((ServiceBusReceivedMessage)null!);
         Assert.AreEqual(0L, await RoutedReceiptObservation.CaptureNextSequenceAsync(receiver.Object, CancellationToken.None));
     }
+
+    [TestMethod]
+    [DataRow("exact")]
+    [DataRow("older-sequence")]
+    [DataRow("changed-time")]
+    public async Task FailureObservationRequiresTheCommittedEvidenceAtTheRequestedPosition(string scenario)
+    {
+        const long position = 19;
+        NotificationSubmissionFailureEvent expected = new()
+        {
+            ID = "owned-terminal-event",
+            Tenant = Guid.NewGuid(),
+            NotificationID = "owned-fixture-operation",
+            SubmissionID = "owned-submission",
+            Channel = "TestSubmissionFailure",
+            Kind = NotificationSubmissionFailureKind.TemplateMissing,
+            OccurredAt = new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero),
+        };
+        MessagingEntry<NotificationSubmissionFailureEvent> entry = new() { ID = expected.ID, Value = expected };
+        ServiceBusReceivedMessage message = ServiceBusModelFactory.ServiceBusReceivedMessage(
+            body: BinaryData.FromString(entry.Body), messageId: expected.ID, contentType: "application/json",
+            sequenceNumber: scenario == "older-sequence" ? position - 1 : position);
+        if (scenario == "changed-time")
+            expected.OccurredAt = expected.OccurredAt.AddSeconds(1);
+        Mock<ServiceBusReceiver> receiver = new(MockBehavior.Strict);
+        receiver.Setup(r => r.PeekMessagesAsync(100, position, CancellationToken.None))
+            .ReturnsAsync((IReadOnlyList<ServiceBusReceivedMessage>)[message]);
+
+        Task observation = RoutedReceiptObservation.ObserveFailureAsync(receiver.Object, position, expected, CancellationToken.None);
+        if (scenario == "exact")
+            await observation;
+        else
+        {
+            VerificationFailure failure = await Assert.ThrowsExactlyAsync<VerificationFailure>(() => observation);
+            Assert.AreEqual("live_routed_failure_mismatch", failure.Message);
+        }
+        receiver.Verify(r => r.PeekMessagesAsync(100, position, CancellationToken.None), Times.Once);
+    }
 }
