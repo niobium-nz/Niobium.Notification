@@ -21,6 +21,14 @@ The queue provisioning parameters prepare the Invoicing receiver's destination
 before channel activation. Local Bicep evaluations cover the environment
 defaults and empty or explicit queue overrides.
 
+PR #18 deployed the queue provisioning change at
+`05fafdb27f1a09872ec93410699cf104eb76ce91`. Production verified the running
+commit with a read-only health check. The package workflow completed and
+skipped publication because Contracts had no changes.
+[PR #18](https://github.com/niobium-nz/Niobium.Notification/pull/18) ·
+[Production run](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46524196600) ·
+[Package run](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46524196471)
+
 The generic TEST fixture checks the committed missing-template outcome and
 an exact replay through the real broker. Local verification passed 292
 application cases and 22 Table and Blob cases with zero skips and 97.76%
