@@ -36,16 +36,20 @@ class LiveRecoveryTests(unittest.TestCase):
         runner = Mock(side_effect=[subprocess.CompletedProcess([], 0, "", ""),
                                   subprocess.CompletedProcess([], 0, "sensitive-send\n", ""),
                                   subprocess.CompletedProcess([], 0, "sensitive-listen\n", ""),
-                                  subprocess.CompletedProcess([], 0, "sensitive-route-listen\n", "")])
+                                  subprocess.CompletedProcess([], 0, "sensitive-route-listen\n", ""),
+                                  subprocess.CompletedProcess([], 0, "sensitive-failure-listen\n", "")])
         child = live.prepare(ENV, RuntimeError, runner)
         self.assertEqual("sensitive-send", child["TEST_RECOVERY_SEND_CONNECTION"])
         self.assertEqual("sensitive-listen", child["TEST_RECOVERY_LISTEN_CONNECTION"])
         self.assertEqual("sensitive-route-listen", child["TEST_DELIVERY_ROUTE_LISTEN_CONNECTION"])
+        self.assertEqual("sensitive-failure-listen", child["TEST_FAILURE_ROUTE_LISTEN_CONNECTION"])
         self.assertNotIn("TEST_RECOVERY_SEND_CONNECTION", ENV)
         self.assertNotIn("TEST_DELIVERY_ROUTE_LISTEN_CONNECTION", ENV)
+        self.assertNotIn("TEST_FAILURE_ROUTE_LISTEN_CONNECTION", ENV)
         expected = (("notifycommand", "notifycommand-2"), ("notifycommand", "notifycommand-8"),
-                    ("notificationdeliveryevent-test-verification", "notificationdeliveryevent-test-verification-8"))
-        self.assertEqual(4, runner.call_count)
+                    ("notificationdeliveryevent-test-verification", "notificationdeliveryevent-test-verification-8"),
+                    ("notificationsubmissionfailureevent-test-verify", "notificationsubmissionfailureevent-test-verify-8"))
+        self.assertEqual(5, runner.call_count)
         for call, (queue, rule) in zip(runner.call_args_list[1:], expected):
             arguments = call.args[0]
             self.assertIn(rule, arguments)

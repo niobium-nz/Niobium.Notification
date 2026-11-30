@@ -17,6 +17,12 @@ param notificationDeliveryRoutes = concat(deployInvoiceDestination ? [
     queue: 'notificationdeliveryevent-test-verification'
   }
 ] : [])
+param notificationSubmissionFailureRoutes = targetEnvironment == 'test' ? [
+  {
+    channel: 'TestSubmissionFailure'
+    queue: 'notificationsubmissionfailureevent-test-verify'
+  }
+] : []
 param appShortName = readEnvironmentVariable('APP_SHORT_NAME', 'niobiumnotify')
 param customDomainName = readEnvironmentVariable('CUSTOM_DOMAIN_NAME', '')
 param serviceBusQueueNames = readEnvironmentVariable('SERVICE_BUS_QUEUE_NAMES', 'subscribecommand,notifycommand,subscribedevent,capturenotificationreceiptcommand,notificationdeliveryevent')

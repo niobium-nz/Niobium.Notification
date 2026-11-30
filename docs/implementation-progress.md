@@ -11,6 +11,19 @@ earlier submission still requires operator resolution.
 The default route list is empty. Invoicing needs a consumer deployment and
 an end-to-end test before the route can be activated. [Outcome contract](provider-delivery-receipts.md#definitive-submission-outcomes)
 
+PR #17 delivered the producer at `f7376907c25a614e05fddcb8f79beccb58af964a`.
+The production health check verified that commit, and the package workflow
+published and verified Notification.Contracts 2.0.26.
+[Production run](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46424935990) ·
+[Package run](https://github.com/niobium-nz/Niobium.Notification/actions/runs/46424935996)
+
+The generic TEST fixture checks the committed missing-template outcome and
+an exact replay through the real broker. Local verification passed 292
+application cases and 22 Table and Blob cases with zero skips and 97.76%
+authored line coverage. Parameter evaluation scoped the new fixture route
+to TEST. Live verification of this fixture is pending.
+[Failure fixture](provider-delivery-receipts.md#definitive-submission-outcomes)
+
 ## Provider receipts and operator scope (25 November 2026, Pacific/Auckland)
 
 The owner configured Resend endpoints and signing bundles for `test` and `prod`.

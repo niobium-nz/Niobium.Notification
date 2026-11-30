@@ -21,6 +21,7 @@ internal static class Program
     private static readonly List<object> Checks = [];
     private static string? fixtureTenant;
     private static string? operation;
+    private static string? failureOperation;
     private static string stage = "configuration";
     private static string reportPath = String.Empty;
 
@@ -57,7 +58,7 @@ internal static class Program
         {
             commit = Environment.GetEnvironmentVariable("TEST_EXPECTED_COMMIT"),
             checks = Checks, success, error = failure,
-            fixtureTenant, operation, failureStage = success ? null : stage,
+            fixtureTenant, operation, failureOperation, failureStage = success ? null : stage,
             // Durable evidence must survive late wakes and repeated envelopes.
             // Template fixtures are cleaned by the parent harness; inbox evidence is retained.
             durableEvidencePolicy = "retain_if_created",
@@ -78,6 +79,7 @@ internal static class Program
         string sendConnection = QueueConnection("TEST_RECOVERY_SEND_CONNECTION");
         string listenConnection = QueueConnection("TEST_RECOVERY_LISTEN_CONNECTION");
         string routeConnection = QueueConnection("TEST_DELIVERY_ROUTE_LISTEN_CONNECTION", VerificationReceiptQueue);
+        string failureConnection = QueueConnection("TEST_FAILURE_ROUTE_LISTEN_CONNECTION", VerificationFailureQueue);
         string recipient = Env("TEST_NOTIFICATION_RECIPIENT");
         Require(new MailAddress(recipient).Address == recipient && recipient.Length <= 50, "live_test_recipient_required");
         Guid tenant = Guid.Parse(Env("TEST_NOTIFICATION_TENANT"));
@@ -174,6 +176,90 @@ internal static class Program
         await RoutedReceiptObservation.ObserveAsync(receiptReader, nextReceipt, eventID, command, identity.ID, providerID,
             cancellationToken);
         Passed("live_routed_delivery_receipt_observed");
+
+        await using ServiceBusClient failureRoutes = new(failureConnection, busOptions);
+        await using ServiceBusReceiver failureReader = failureRoutes.CreateReceiver(VerificationFailureQueue);
+        await VerifyMissingTemplateAsync(templates, inbox, sender, failureReader, tenant, recipient, cancellationToken);
+    }
+
+    private static async Task VerifyMissingTemplateAsync(TableClient templates, TableClient inbox, ServiceBusSender sender,
+        ServiceBusReceiver reader, Guid tenant, string recipient, CancellationToken cancellationToken)
+    {
+        NotifyCommand request = new()
+        {
+            ID = "deployment-template-missing-" + Guid.NewGuid().ToString("N"),
+            Tenant = tenant,
+            Channel = "TestSubmissionFailure",
+            Destination = recipient,
+            Parameters = [],
+        };
+        failureOperation = request.ID;
+        Stage("missing_template_fixture");
+        NullableResponse<TableEntity> template = await templates.GetEntityIfExistsAsync<TableEntity>(
+            Template.BuildParitionKey(tenant), Template.BuildRowKey(request.Channel), cancellationToken: cancellationToken);
+        Require(!template.HasValue, "live_failure_fixture_template_exists");
+        NotificationSubmission identity = NotificationSubmission.Create(request);
+        NullableResponse<TableEntity> existing = await inbox.GetEntityIfExistsAsync<TableEntity>(
+            identity.Tenant, identity.ID, cancellationToken: cancellationToken);
+        Require(!existing.HasValue, "live_operation_must_be_new");
+
+        long next = await RoutedReceiptObservation.CaptureNextSequenceAsync(reader, cancellationToken);
+        Stage("missing_template_outcome");
+        await SendAsync();
+        TableEntity failed = await WaitForFailureAsync(inbox, identity, cancellationToken);
+        NotificationSubmissionFailureEvent expected = (identity with
+        {
+            Timestamp = failed.Timestamp,
+            WriteID = failed.GetString(nameof(NotificationSubmission.WriteID))!,
+        }).CreateFailureEvent(NotificationSubmissionFailureKind.TemplateMissing)
+            ?? throw new VerificationFailure("live_failure_evidence_invalid");
+        await RoutedReceiptObservation.ObserveFailureAsync(reader, next, expected, cancellationToken);
+        Passed("live_missing_template_failure_routed");
+
+        next = await RoutedReceiptObservation.CaptureNextSequenceAsync(reader, cancellationToken);
+        Stage("missing_template_replay");
+        await SendAsync();
+        await RoutedReceiptObservation.ObserveFailureAsync(reader, next, expected, cancellationToken);
+        TableEntity after = (await inbox.GetEntityAsync<TableEntity>(identity.Tenant, identity.ID,
+            cancellationToken: cancellationToken)).Value;
+        Require(after.ETag == failed.ETag, "live_failure_replay_changed");
+        Passed("live_missing_template_replay_preserved");
+
+        Task SendAsync() => sender.SendMessageAsync(new ServiceBusMessage(JsonSerializer.Serialize(request))
+        {
+            MessageId = request.ID,
+            ContentType = "application/json",
+        }, cancellationToken);
+    }
+
+    private static async Task<TableEntity> WaitForFailureAsync(TableClient inbox, NotificationSubmission identity,
+        CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; attempt < 30; attempt++)
+        {
+            NullableResponse<TableEntity> found = await inbox.GetEntityIfExistsAsync<TableEntity>(
+                identity.Tenant, identity.ID, cancellationToken: cancellationToken);
+            if (found.HasValue)
+            {
+                TableEntity row = found.Value!;
+                Require(row.PartitionKey == identity.Tenant && row.RowKey == identity.ID
+                    && row.GetInt32(nameof(NotificationSubmission.Version)) == NotificationSubmission.CurrentVersion
+                    && row.GetString(nameof(NotificationSubmission.Fingerprint)) == identity.Fingerprint
+                    && row.GetString(nameof(NotificationSubmission.Operation)) == identity.Operation
+                    && row.GetString(nameof(NotificationSubmission.Channel)) == identity.Channel
+                    && row.GetInt32(nameof(NotificationSubmission.StateCode)) == (int)SubmissionState.Failed
+                    && row.GetInt32(nameof(NotificationSubmission.OutcomeCode)) == (int)SubmissionOutcome.TemplateMissing
+                    && row.GetInt32(nameof(NotificationSubmission.Attempts)) == 0
+                    && row.GetDateTimeOffset(nameof(NotificationSubmission.FirstSubmission)) == null
+                    && row.GetString(nameof(NotificationSubmission.ProviderID)) == null
+                    && row.Timestamp is DateTimeOffset at && at != default
+                    && Guid.TryParseExact(row.GetString(nameof(NotificationSubmission.WriteID)), "N", out Guid write)
+                    && write != Guid.Empty, "live_failure_evidence_invalid");
+                return row;
+            }
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+        }
+        throw new VerificationFailure("live_failure_evidence_missing");
     }
 
     private static async Task<TableEntity> AcceptedAsync(TableClient table, OwnedRecoveryFixture fixture, CancellationToken cancellationToken)
@@ -195,6 +281,7 @@ internal static class Program
     }
 
     private const string VerificationReceiptQueue = "notificationdeliveryevent-test-verification";
+    private const string VerificationFailureQueue = "notificationsubmissionfailureevent-test-verify";
 
     private static string QueueConnection(string setting, string queueName = "notifycommand")
     {

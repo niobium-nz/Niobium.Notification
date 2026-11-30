@@ -8,7 +8,8 @@ CHECKS = (
     "live_queue_provider_acceptance", "live_scheduled_recovery_observed",
     "live_owned_lost_outcome_snapshot", "live_same_provider_submission_recovered",
     "live_frozen_payload_and_window_preserved", "live_verified_delivery_receipt_published",
-    "live_routed_delivery_receipt_observed",
+    "live_routed_delivery_receipt_observed", "live_missing_template_failure_routed",
+    "live_missing_template_replay_preserved",
 )
 ERRORS = {
     "live_recovery_deadline_exceeded", "live_recovery_failed_details_suppressed",
@@ -27,6 +28,9 @@ ERRORS = {
     "live_receipt_correlation_held", "live_receipt_evidence_incomplete", "live_receipt_query_limit",
     "live_routed_receipt_scan_limit", "live_routed_receipt_mismatch", "live_routed_receipt_missing",
     "live_routed_receipt_sequence_invalid",
+    "live_failure_fixture_template_exists", "live_failure_evidence_missing", "live_failure_evidence_invalid",
+    "live_failure_replay_changed", "live_routed_failure_scan_limit", "live_routed_failure_mismatch",
+    "live_routed_failure_missing",
 }
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = ROOT / "src/Niobium.Notification.Deployment.Tests/Niobium.Notification.Deployment.Tests.csproj"
@@ -60,6 +64,7 @@ def prepare(environ, failure, runner=subprocess.run, budget=None):
         ("notifycommand", "2", "TEST_RECOVERY_SEND_CONNECTION"),
         ("notifycommand", "8", "TEST_RECOVERY_LISTEN_CONNECTION"),
         ("notificationdeliveryevent-test-verification", "8", "TEST_DELIVERY_ROUTE_LISTEN_CONNECTION"),
+        ("notificationsubmissionfailureevent-test-verify", "8", "TEST_FAILURE_ROUTE_LISTEN_CONNECTION"),
     )
     for queue, permission, setting in keys:
         # The fixture reads existing queue-scoped keys through the test runner's

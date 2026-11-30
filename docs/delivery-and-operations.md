@@ -207,10 +207,9 @@ The five additional report checks establish:
 
 This deliberately simulates a lost outcome write after observing acceptance; it
 does not kill a host or claim to reproduce an actual platform crash. Only the test
-executable can restore that snapshot, using the original row's ETag. It never
-receives, settles, purges or cancels shared queue messages and makes no further
-enqueue after the first command. Peeking inspects message metadata to locate only
-its scheduled operation; no unrelated message body enters reports.
+executable can restore that snapshot, using the original row's ETag. The recovery
+case sends one command and relies on the scheduled broker wake. It peeks at queue
+metadata to identify the owned scheduled operation before inspecting its body.
 
 The existing CI test project references the executable and runs its actual fault
 helper against strict SDK doubles. It verifies owned conditional restoration,
