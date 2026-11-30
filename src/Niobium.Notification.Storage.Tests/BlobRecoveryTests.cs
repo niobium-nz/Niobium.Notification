@@ -90,7 +90,8 @@ public sealed class BlobRecoveryTests
             .Returns(Task.CompletedTask);
         NotificationFlow renderer = new(new Mock<IDomainRepository<TemplateDomain, Template>>(MockBehavior.Strict).Object,
             new Mock<IEmailNotificationClient>(MockBehavior.Strict).Object, NullLogger<NotificationFlow>.Instance);
-        DurableNotificationFlow Flow(IRepository<NotificationSubmission>? current = null) => new(renderer, storage.Domains(current), Provider(), queue.Object, clock, new NotificationRetryPolicy());
+        DurableNotificationFlow Flow(IRepository<NotificationSubmission>? current = null)
+            => new(renderer, storage.Domains(current), Provider(), queue.Object, clock, new NotificationRetryPolicy(), Mock.Of<INotificationDeliveryRoutes>());
         Mock<IRepository<NotificationSubmission>> uncertain = new(MockBehavior.Strict);
         uncertain.Setup(r => r.RetrieveAsync(It.IsAny<string>(), It.IsAny<string>(), null, It.IsAny<CancellationToken>()))
             .Returns((string pk, string rk, IList<string>? _, CancellationToken token) => repository.RetrieveAsync(pk, rk, cancellationToken: token));

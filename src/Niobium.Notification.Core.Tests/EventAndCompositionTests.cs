@@ -57,7 +57,7 @@ public sealed class EventAndCompositionTests
     }
 
     [TestMethod]
-    public void Composition_RegistersRuntimeServicesAndPreservesConfiguredOptions()
+    public async Task Composition_RegistersRuntimeServicesAndPreservesConfiguredOptions()
     {
         HostApplicationBuilder builder = Host.CreateApplicationBuilder();
         builder.Configuration["NotificationOptions:SelfHostName"] = "test.example.invalid";
@@ -71,7 +71,7 @@ public sealed class EventAndCompositionTests
         int registrations = builder.Services.Count;
         Assert.AreSame(builder, register.Invoke(null, [builder]));
         Assert.AreEqual(registrations, builder.Services.Count);
-        using ServiceProvider services = builder.Services.BuildServiceProvider();
+        await using ServiceProvider services = builder.Services.BuildServiceProvider();
         NotificationOptions options = services.GetRequiredService<IOptions<NotificationOptions>>().Value;
         Assert.AreEqual("test.example.invalid", options.SelfHostName);
         Assert.AreEqual("templates", options.TemplateFolder);

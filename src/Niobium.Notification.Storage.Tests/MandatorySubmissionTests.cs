@@ -57,7 +57,7 @@ public sealed class MandatorySubmissionTests
             foreach (var (command, identity) in operations)
             {
                 DurableNotificationFlow flow = new(renderer, storage.Domains(), provider.Object, queue.Object,
-                    TimeProvider.System, new NotificationRetryPolicy());
+                    TimeProvider.System, new NotificationRetryPolicy(), Mock.Of<INotificationDeliveryRoutes>());
                 NotifyCommandConsumer consumer = new(flow, NullLogger<NotifyCommandConsumer>.Instance);
                 ServiceBusReceivedMessage message = ServiceBusModelFactory.ServiceBusReceivedMessage(
                     body: new BinaryData(JsonMarshaller.Marshall(command)), contentType: "application/json", deliveryCount: delivery + 1, messageId: envelope);
@@ -97,7 +97,7 @@ public sealed class MandatorySubmissionTests
         foreach (int count in new[] { 2, 3, 1 })
         {
             DurableNotificationFlow flow = new(renderer, storage.Domains(), provider.Object, queue.Object,
-                TimeProvider.System, new NotificationRetryPolicy());
+                TimeProvider.System, new NotificationRetryPolicy(), Mock.Of<INotificationDeliveryRoutes>());
             ServiceBusReceivedMessage message = ServiceBusModelFactory.ServiceBusReceivedMessage(
                 body: new BinaryData(JsonMarshaller.Marshall(command)), contentType: "application/json",
                 deliveryCount: count, messageId: command.ID);

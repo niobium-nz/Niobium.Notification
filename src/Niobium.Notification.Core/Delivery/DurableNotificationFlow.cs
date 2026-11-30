@@ -8,7 +8,8 @@ namespace Niobium.Notification.Delivery
         IIdempotentNotificationProvider provider,
         IMessagingBroker<NotifyCommand> queue,
         TimeProvider clock,
-        NotificationRetryPolicy retryPolicy) : IFlow
+        NotificationRetryPolicy retryPolicy,
+        INotificationDeliveryRoutes routes) : IFlow
     {
         public async Task RunAsync(NotifyCommand request, bool isFirstDelivery, CancellationToken cancellationToken = default)
         {
@@ -26,6 +27,7 @@ namespace Niobium.Notification.Delivery
             NotificationTelemetry.RecordDecision(attempt);
             if (attempt.Action == SubmissionAction.Suppress)
             {
+                await PublishFailureAsync(submission, identity, request.Channel, attempt.Status, cancellationToken);
                 return;
             }
             await queue.EnqueueAsync([new MessagingEntry<NotifyCommand> { Value = request, ID = request.ID, Schedule = attempt.Due }], cancellationToken);
@@ -38,6 +40,21 @@ namespace Niobium.Notification.Delivery
                 () => provider.SubmitAsync(attempt.Payload!, identity.GetProviderIdempotencyKey(), attempt.Deadline!.Value, cancellationToken), cancellationToken);
             SubmissionStatus outcome = await submission.RecordOutcomeAsync(attempt, result, cancellationToken);
             NotificationTelemetry.RecordOutcome(outcome);
+            await PublishFailureAsync(submission, identity, request.Channel, outcome, cancellationToken);
+        }
+
+        private async Task PublishFailureAsync(NotificationSubmissionDomain submission, NotificationSubmission identity,
+            string channel, SubmissionStatus status, CancellationToken cancellationToken)
+        {
+            if (status.State != SubmissionState.Failed || !routes.HasSubmissionFailureRoute(channel))
+                return;
+            NotificationSubmissionFailureEvent? failure = await submission.ReadFailureAsync(identity, cancellationToken);
+            if (failure != null)
+                await routes.PublishAsync(new MessagingEntry<NotificationSubmissionFailureEvent>
+                {
+                    ID = failure.ID,
+                    Value = failure,
+                }, cancellationToken);
         }
     }
 }

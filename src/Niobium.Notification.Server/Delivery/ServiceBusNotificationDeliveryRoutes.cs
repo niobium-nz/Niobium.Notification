@@ -13,6 +13,7 @@ namespace Niobium.Notification.Server.Delivery;
 internal sealed class NotificationDeliveryRoutingOptions
 {
     public string RoutesJson { get; set; } = "[]";
+    public string SubmissionFailureRoutesJson { get; set; } = "[]";
 
     private sealed record Route(string Channel, string Queue);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -21,13 +22,19 @@ internal sealed class NotificationDeliveryRoutingOptions
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
 
-    internal Dictionary<string, string[]> ReadRoutes()
+    internal Dictionary<string, string[]> ReadRoutes() =>
+        ReadRoutes(RoutesJson, "notificationdeliveryevent-");
+
+    internal Dictionary<string, string[]> ReadSubmissionFailureRoutes() =>
+        ReadRoutes(SubmissionFailureRoutesJson, "notificationsubmissionfailureevent-");
+
+    private static Dictionary<string, string[]> ReadRoutes(string routesJson, string queuePrefix)
     {
         try
         {
-            if (RoutesJson is not { Length: > 0 and <= 8192 }) throw Invalid();
-            Route?[] routes = JsonSerializer.Deserialize<Route?[]>(RoutesJson, Json) ?? throw Invalid();
-            if (routes.Length > 32 || routes.Any(route => !Valid(route))) throw Invalid();
+            if (routesJson is not { Length: > 0 and <= 8192 }) throw Invalid();
+            Route?[] routes = JsonSerializer.Deserialize<Route?[]>(routesJson, Json) ?? throw Invalid();
+            if (routes.Length > 32 || routes.Any(route => !Valid(route, queuePrefix))) throw Invalid();
             if (routes.Select(route => (route!.Channel, route.Queue)).Distinct().Count() != routes.Length)
                 throw Invalid();
             return routes.GroupBy(route => route!.Channel, StringComparer.Ordinal)
@@ -36,10 +43,10 @@ internal sealed class NotificationDeliveryRoutingOptions
         catch (JsonException) { throw Invalid(); }
     }
 
-    private static bool Valid(Route? route)
-        => route is { Channel: { Length: > 0 and <= 50 } channel, Queue: { Length: > 26 and <= 48 } queue }
+    private static bool Valid(Route? route, string queuePrefix)
+        => route is { Channel: { Length: > 0 and <= 50 } channel, Queue: { Length: <= 48 } queue }
             && channel == channel.Trim() && !channel.Any(Char.IsControl)
-            && queue.StartsWith("notificationdeliveryevent-", StringComparison.Ordinal)
+            && queue.Length > queuePrefix.Length && queue.StartsWith(queuePrefix, StringComparison.Ordinal)
             && Char.IsAsciiLetterOrDigit(queue[^1])
             && queue.All(value => value is >= 'a' and <= 'z' or >= '0' and <= '9' or '-');
 
@@ -51,6 +58,7 @@ internal sealed class NotificationDeliveryRoutingOptions
 internal sealed class ServiceBusNotificationDeliveryRoutes : INotificationDeliveryRoutes, IAsyncDisposable
 {
     private readonly Dictionary<string, string[]> routes;
+    private readonly Dictionary<string, string[]> submissionFailures;
     private readonly Lazy<ServiceBusClient> client;
     private readonly ConcurrentDictionary<string, Lazy<ServiceBusSender>> senders = new(StringComparer.Ordinal);
 
@@ -60,24 +68,33 @@ internal sealed class ServiceBusNotificationDeliveryRoutes : INotificationDelive
     internal ServiceBusNotificationDeliveryRoutes(NotificationDeliveryRoutingOptions options, Func<ServiceBusClient> open)
     {
         this.routes = options.ReadRoutes();
+        this.submissionFailures = options.ReadSubmissionFailureRoutes();
         this.client = new(open);
     }
 
-    public async Task PublishAsync(MessagingEntry<NotificationDeliveryEvent> receipt, CancellationToken cancellationToken)
+    public Task PublishAsync(MessagingEntry<NotificationDeliveryEvent> receipt, CancellationToken cancellationToken) =>
+        this.SendAsync(receipt, receipt.Value.Channel, this.routes, cancellationToken);
+
+    public bool HasSubmissionFailureRoute(string channel) => this.submissionFailures.ContainsKey(channel);
+
+    public Task PublishAsync(MessagingEntry<NotificationSubmissionFailureEvent> outcome, CancellationToken cancellationToken) =>
+        this.SendAsync(outcome, outcome.Value.Channel, this.submissionFailures, cancellationToken);
+
+    private async Task SendAsync<TEvent>(MessagingEntry<TEvent> entry, string channel, Dictionary<string, string[]> destinations,
+        CancellationToken cancellationToken)
     {
-        NotificationDeliveryEvent delivery = receipt.Value;
-        if (!this.routes.TryGetValue(delivery.Channel, out string[]? queues)) return;
+        if (!destinations.TryGetValue(channel, out string[]? queues)) return;
         foreach (string queue in queues)
         {
             Lazy<ServiceBusSender> sender = this.senders.GetOrAdd(queue,
                 name => new(() => this.client.Value.CreateSender(name)));
-            ServiceBusMessage message = new(receipt.Body)
+            ServiceBusMessage message = new(entry.Body)
             {
-                MessageId = receipt.ID,
+                MessageId = entry.ID,
                 ContentType = "application/json",
             };
-            if (receipt.Type != null)
-                message.ApplicationProperties.Add("Content-Type", receipt.Type);
+            if (entry.Type != null)
+                message.ApplicationProperties.Add("Content-Type", entry.Type);
             await sender.Value.SendMessageAsync(message, cancellationToken);
         }
     }

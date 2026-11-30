@@ -39,6 +39,8 @@ public sealed class DurableNotificationTests
         public readonly Dictionary<string, byte[]> Payloads = [];
         private int version;
         private readonly object gate = new();
+        private static DateTimeOffset RecordedAt(int write) =>
+            new DateTimeOffset(2026, 11, 6, 0, 0, 0, TimeSpan.Zero).AddSeconds(write);
 
         public MemoryStore()
         {
@@ -52,7 +54,7 @@ public sealed class DurableNotificationTests
                         Creates++;
                         if (Entry != null) throw new Niobium.ApplicationException(InternalError.Conflict);
                         NotificationSubmission value = values.Single();
-                        if (!MissingAfterCreate) Entry = value with { ETag = (++version).ToString() };
+                        if (!MissingAfterCreate) Entry = value with { ETag = (++version).ToString(), Timestamp = RecordedAt(version) };
                         AfterWrite?.Invoke();
                         return new[] { value with { ETag = null } }; // Pinned adapter write shape.
                     }
@@ -65,7 +67,7 @@ public sealed class DurableNotificationTests
                         NotificationSubmission value = values.Single();
                         if (LoseCompletion && value.StateCode == (int)SubmissionState.Accepted) throw new IOException("synthetic storage timeout");
                         if (value.ETag != Entry?.ETag || RejectUpdate?.Invoke(value) == true) throw new Niobium.ApplicationException(InternalError.Conflict);
-                        Entry = value with { ETag = (++version).ToString() };
+                        Entry = value with { ETag = (++version).ToString(), Timestamp = RecordedAt(version) };
                         AfterWrite?.Invoke();
                         return new[] { value with { ETag = null } };
                     }
@@ -91,6 +93,7 @@ public sealed class DurableNotificationTests
         public readonly MemoryStore Store = new();
         public readonly Mock<IIdempotentNotificationProvider> Provider = new(MockBehavior.Strict);
         public readonly Mock<IMessagingBroker<NotifyCommand>> Queue = new(MockBehavior.Strict);
+        public readonly Mock<INotificationDeliveryRoutes> Routes = new();
         public readonly List<MessagingEntry<NotifyCommand>> Scheduled = [];
         public readonly NotificationFlow Renderer;
         public readonly Mock<IEmailNotificationClient> Legacy;
@@ -113,12 +116,64 @@ public sealed class DurableNotificationTests
                 .Returns(Task.CompletedTask);
         }
 
-        public DurableNotificationFlow Flow() => new(Renderer, Store.Domains(), Provider.Object, Queue.Object, Clock, new FixedRetry());
+        public DurableNotificationFlow Flow() => new(Renderer, Store.Domains(), Provider.Object, Queue.Object, Clock, new FixedRetry(), Routes.Object);
         public Task Run() => Flow().RunAsync(Request, isFirstDelivery: true);
         public int Sends => Provider.Invocations.Count(i => i.Method.Name == nameof(IIdempotentNotificationProvider.SubmitAsync));
         public void Advance() => Clock.Now = Store.Entry!.NextAttempt!.Value;
         public void Outcome(SubmissionOutcome outcome) => Provider.Setup(p => p.SubmitAsync(It.IsAny<FrozenNotification>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SubmissionResult(outcome));
+    }
+
+    [TestMethod]
+    [DataRow(true, NotificationSubmissionFailureKind.TemplateMissing)]
+    [DataRow(false, NotificationSubmissionFailureKind.ProviderRejected)]
+    public async Task DefinitiveFailure_ReplaysStableEvidenceAfterAnUncertainPublication(
+        bool missingTemplate, NotificationSubmissionFailureKind expected)
+    {
+        Scenario s = new(missingTemplate);
+        s.Outcome(SubmissionOutcome.Rejected);
+        s.Routes.Setup(r => r.HasSubmissionFailureRoute(s.Request.Channel)).Returns(true);
+        List<MessagingEntry<NotificationSubmissionFailureEvent>> events = [];
+        s.Routes.Setup(r => r.PublishAsync(It.IsAny<MessagingEntry<NotificationSubmissionFailureEvent>>(), It.IsAny<CancellationToken>()))
+            .Returns((MessagingEntry<NotificationSubmissionFailureEvent> entry, CancellationToken _) =>
+            {
+                events.Add(entry);
+                return events.Count == 1 ? Task.FromException(new IOException("synthetic lost acknowledgement")) : Task.CompletedTask;
+            });
+
+        await Assert.ThrowsExactlyAsync<IOException>(s.Run);
+        await s.Run();
+
+        Assert.HasCount(2, events);
+        NotificationSubmissionFailureEvent failure = events[0].Value;
+        Assert.AreEqual(events[0].ID, events[1].ID);
+        Assert.AreEqual(events[0].Body, events[1].Body);
+        Assert.AreEqual(failure.ID, events[0].ID);
+        Assert.AreEqual(expected, failure.Kind);
+        Assert.AreEqual(s.Request.Tenant, failure.Tenant);
+        Assert.AreEqual(s.Request.ID, failure.NotificationID);
+        Assert.AreEqual(s.Request.Channel, failure.Channel);
+        Assert.AreEqual(s.Store.Entry!.ID, failure.SubmissionID);
+        Assert.AreEqual(s.Store.Entry.Timestamp!.Value, failure.OccurredAt);
+        Assert.AreEqual(missingTemplate ? 0 : 1, s.Sends);
+    }
+
+    [TestMethod]
+    public async Task RejectionAfterAnUncertainAttempt_RemainsHeldWithoutDefinitiveFailure()
+    {
+        Scenario s = new();
+        s.Routes.Setup(r => r.HasSubmissionFailureRoute(s.Request.Channel)).Returns(true);
+        s.Outcome(SubmissionOutcome.Retry);
+        await s.Run();
+        s.Advance();
+        s.Outcome(SubmissionOutcome.Rejected);
+        await s.Run();
+        await s.Run();
+
+        Assert.AreEqual((int)SubmissionState.Held, s.Store.Entry!.StateCode);
+        Assert.AreEqual((int)SubmissionOutcome.Rejected, s.Store.Entry.OutcomeCode);
+        s.Routes.Verify(r => r.PublishAsync(It.IsAny<MessagingEntry<NotificationSubmissionFailureEvent>>(),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [TestMethod]

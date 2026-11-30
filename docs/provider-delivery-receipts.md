@@ -113,6 +113,27 @@ Invoicing deployment manages its own Azure Service Bus Data Receiver assignment
 on that queue and uses its managed identity to authenticate.
 See the [Invoicing delivery projection](https://github.com/niobium-nz/Niobium.Invoicing/blob/main/docs/invoice-lifecycle.md).
 
+## Definitive submission outcomes
+
+`NotificationSubmissionFailureEvent` reports one of two durable outcomes.
+`TemplateMissing` records that Notification found no template for a new
+operation. `ProviderRejected` records a definitive rejection of its first
+submission. Rejection after an uncertain earlier attempt keeps the submission
+held and produces no definitive failure event.
+
+Notification reads its committed submission before publishing. The event ID
+identifies that terminal write. A repeat of the same operation can publish
+identical evidence, including after a lost acknowledgement, and the consumer
+deduplicates by event ID. The event carries the original operation, tenant,
+submission, channel, classification and stored failure time. The definitive
+outcome contract is separate from provider receipt evidence.
+
+Configure `notificationSubmissionFailureRoutes` with an explicit channel and
+named queue after the consumer is ready. These queues use the
+`notificationsubmissionfailureevent-` prefix and the same Service Bus sender
+configuration as delivery receipts. The default route list is empty. A failed
+publication propagates so broker redelivery can retry it.
+
 ## Required environment configuration
 
 In both GitHub environments, `test` and `prod`, set the environment secret
