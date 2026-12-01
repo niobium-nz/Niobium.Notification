@@ -5,9 +5,10 @@ var targetEnvironment = readEnvironmentVariable('AZURE_ENV_NAME', 'dev')
 param environmentName = targetEnvironment
 var deployInvoiceDestination = targetEnvironment == 'test' || targetEnvironment == 'prod'
 var invoiceReceiptQueue = 'notificationdeliveryevent-invoicing'
+var invoiceFailureQueue = 'notificationsubmissionfailureevent-invoicing'
 var configuredQueueNames = readEnvironmentVariable('SERVICE_BUS_QUEUE_NAMES', 'subscribecommand,notifycommand,subscribedevent,capturenotificationreceiptcommand,notificationdeliveryevent')
 var configuredQueues = empty(configuredQueueNames) ? [] : split(configuredQueueNames, ',')
-var invoiceFailureQueues = deployInvoiceDestination ? ['notificationsubmissionfailureevent-invoicing'] : []
+var invoiceFailureQueues = deployInvoiceDestination ? [invoiceFailureQueue] : []
 
 param notificationDeliveryRoutes = concat(deployInvoiceDestination ? [
   {
@@ -21,6 +22,10 @@ param notificationDeliveryRoutes = concat(deployInvoiceDestination ? [
   }
 ] : [])
 param notificationSubmissionFailureRoutes = targetEnvironment == 'test' ? [
+  {
+    channel: 'Invoice'
+    queue: invoiceFailureQueue
+  }
   {
     channel: 'TestSubmissionFailure'
     queue: 'notificationsubmissionfailureevent-test-verify'

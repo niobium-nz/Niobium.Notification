@@ -8,8 +8,10 @@ The event is based on the committed submission, and redelivery uses the
 same ID and failure time after a lost queue acknowledgement. An uncertain
 earlier submission still requires operator resolution.
 
-The default route list is empty. Invoicing needs a consumer deployment and
-an end-to-end test before the route can be activated. [Outcome contract](provider-delivery-receipts.md#definitive-submission-outcomes)
+The service module's default route list is empty. The TEST parameters route
+`Invoice` failures to the existing Invoicing TEST receiver. A live check of
+the resulting invoice status gates production route activation.
+[Outcome contract](provider-delivery-receipts.md#definitive-submission-outcomes)
 
 PR #17 deployed the producer at `f7376907c25a614e05fddcb8f79beccb58af964a`.
 Both deployed TEST suites passed 15 runtime checks, the storage suite passed
