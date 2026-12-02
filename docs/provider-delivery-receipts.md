@@ -145,10 +145,11 @@ configuration as delivery receipts. The default route list is empty. A failed
 publication propagates so broker redelivery can retry it.
 
 The service parameters provision `notificationsubmissionfailureevent-invoicing`
-in TEST and production. TEST routes definitive `Invoice` failures to that queue
-for the deployed Invoicing receiver. Production route activation follows a live
-check of the resulting invoice status in TEST.
-[Invoicing status projection](https://github.com/niobium-nz/Niobium.Invoicing/blob/main/docs/invoice-lifecycle.md#provider-delivery-receipts)
+in TEST and production and route definitive `Invoice` failures to the deployed
+Invoicing receiver in the matching environment. The production route follows
+the live TEST status check and the production receiver deployment.
+[Invoicing status projection](https://github.com/niobium-nz/Niobium.Invoicing/blob/main/docs/invoice-lifecycle.md#provider-delivery-receipts) ·
+[Live TEST evidence](https://github.com/niobium-nz/Niobium.Invoicing/actions/runs/46921245248/artifacts/15630261698)
 
 ## Required environment configuration
 
