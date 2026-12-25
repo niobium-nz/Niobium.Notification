@@ -8,7 +8,8 @@ const { approvedHead, eligibleRun, testedRun, mergeEligibility, readiness, PIPEL
   REVIEWED_WORKFLOW_PATH, REVIEWED_WORKFLOW_SHA, REVIEWED_PIPELINE_BASE } = require('./delivery-policy.cjs');
 const { contractsChanged } = require('./package-policy.cjs');
 const trustedSha = 'a'.repeat(40);
-const run = { id: 42, head_sha: 'head', event: 'push', head_branch: 'feature/test', status: 'completed', conclusion: 'success',
+const attemptUrl = (id=42,attempt=1) => `https://github.com/owner/repo/actions/runs/${id}/attempts/${attempt}`;
+const run = { id: 42, run_attempt: 1, head_sha: 'head', event: 'push', head_branch: 'feature/test', status: 'completed', conclusion: 'success',
   head_repository: { full_name: 'owner/repo' }, path: '.github/workflows/azure-deploy.yml',
   updated_at: '2026-10-30T12:00:00Z', html_url: 'https://github.com/owner/repo/actions/runs/42' };
 
@@ -22,14 +23,14 @@ function fixture() {
       { name: 'Verify trusted deployed integration', conclusion: 'success',
         steps: [{ name: `Run trusted deployed integration tests at ${trustedSha}`, conclusion: 'success' }] }],
     comparison: { status: 'ahead' },
-    created: [], statuses: [], notices: [], contentReads: [], tamperedPath: null, missingTrustedPath: null,
+    created: [], statuses: [], attemptQueries: [], notices: [], contentReads: [], tamperedPath: null, missingTrustedPath: null,
     featureWorkflow: null, reviewedWorkflow: null, changedBaseline: null, stageReadError: null,
     activated: false, featureHelper: null,
   };
   const github = {
-    paginate: async (method, args) => { if (method === 'runs') assert.equal(args.head_sha, 'head'); return state[method]; },
+    paginate: async (method, args) => { if (method === 'runs') assert.equal(args.head_sha, 'head'); if(method === 'jobs') state.attemptQueries.push(args.attempt_number); return state[method]; },
     rest: {
-      actions: { listWorkflowRuns: 'runs', listJobsForWorkflowRun: 'jobs' },
+      actions: { listWorkflowRuns: 'runs', listJobsForWorkflowRunAttempt: 'jobs' },
       pulls: { get: async () => ({ data: state.pr }), listReviews: 'reviews',
         create: async args => { state.created.push(args); throw new Error('Readiness must never create a PR.'); } },
       repos: {
@@ -55,20 +56,19 @@ function fixture() {
           }
           return { data: { type: 'file', sha } };
         },
-        compareCommits: async () => ({ data: state.comparison }), createCommitStatus: async status => state.statuses.push(status),
+        compareCommits: async () => ({ data: state.comparison }), listCommitStatusesForRef:'statuses', createCommitStatus: async status => state.statuses.push({...status,creator:{id:41898282,login:'github-actions[bot]'}}),
       },
     },
   };
   return { state, github, pullNumber: 7, trustedSha,
     workflowRef: 'owner/repo/.github/workflows/pr-readiness.yml@refs/heads/main',
-    context: { repo: { owner: 'owner', repo: 'repo' }, sha: trustedSha, ref: 'refs/heads/main', eventName: 'workflow_run', payload: { workflow_run: { ...run } } },
+    context: { repo: { owner: 'owner', repo: 'repo' }, sha: trustedSha, ref: 'refs/heads/main', eventName: 'workflow_run', payload: { action: 'completed', workflow_run: { ...run } } },
     core: { notice: message => state.notices.push(message) } };
 }
 
-function prFixture() {
+function activeRunFixture() {
   const input = fixture();
-  input.context.eventName = 'pull_request_target';
-  input.context.payload = { pull_request: input.state.pr };
+  input.context.payload.action = 'requested';
   return input;
 }
 
@@ -123,9 +123,9 @@ test('only a successful exact-repository feature run of the expected workflow qu
   }
 });
 
-test('an early PR reports pending for absent or active verification without granting readiness or merge eligibility', async () => {
+test('an early workflow-run event reports pending for absent or active verification without granting readiness or merge eligibility', async () => {
   for (const status of [null, 'queued', 'in_progress', 'waiting', 'pending', 'requested']) {
-    const input = prFixture();
+    const input = activeRunFixture();
     if (status === null) input.state.runs = [];
     else Object.assign(input.state.runs[0], { status, conclusion: null });
     await readiness(input);
@@ -139,23 +139,58 @@ test('an early PR reports pending for absent or active verification without gran
   }
 });
 
+test('new requested run not yet indexed cannot borrow an older successful run or be overwritten by delayed completion', async () => {
+  const input=fixture(); input.context.payload={action:'requested',workflow_run:{...run,id:43}};
+  await readiness(input);
+  assert.equal(input.state.statuses.at(-1).state,'pending');
+  assert.equal(input.state.statuses.at(-1).target_url,attemptUrl(43));
+  assert.equal(input.state.contentReads.length,PIPELINE_FILES.length*2);
+  input.context.payload={action:'completed',workflow_run:{...run}};
+  await readiness(input); assert.equal(input.state.statuses.length,1);
+  await assert.rejects(mergeEligibility(input),/no successful authenticated/);
+  input.context.payload={action:'completed',workflow_run:{...run,id:43}};
+  await assert.rejects(readiness(input),/no successful authenticated/);
+  assert.equal(input.state.statuses.at(-1).state,'failure');
+});
+
+test('same run rerun attempt watermark blocks delayed older completion and pre-merge until new exact attempt passes', async () => {
+  const input=fixture(); await readiness(input);
+  input.context.payload={action:'in_progress',workflow_run:{...run,run_attempt:2}};
+  await readiness(input); assert.equal(input.state.statuses.at(-1).target_url,attemptUrl(42,2));
+  assert.equal(input.state.statuses.at(-1).state,'pending');
+  input.context.payload={action:'completed',workflow_run:{...run}};
+  await readiness(input); assert.equal(input.state.statuses.length,2);
+  await assert.rejects(mergeEligibility(input),/no successful authenticated/);
+  input.state.runs[0].run_attempt=2;
+  input.context.payload={action:'completed',workflow_run:{...run,run_attempt:2}};
+  await readiness(input); assert.equal(input.state.statuses.at(-1).state,'success');
+  assert.equal(input.state.attemptQueries.at(-1),2);
+  assert.equal((await mergeEligibility(input)).run.run_attempt,2);
+});
+
+test('only trusted Actions status records create a run-attempt watermark', async () => {
+  const input=fixture(); input.state.statuses.push({context:'Test deployment verified',target_url:attemptUrl(99),creator:{id:1,login:'other'}});
+  await readiness(input); assert.equal(input.state.statuses.at(-1).state,'success');
+  assert.equal(input.state.statuses.at(-1).target_url,attemptUrl());
+});
+
 test('an unfinished latest run cannot borrow an older success and later completion replaces pending with verified success', async () => {
-  const input = prFixture(); Object.assign(input.state.runs[0], { status: 'in_progress', conclusion: null });
+  const input = activeRunFixture(); Object.assign(input.state.runs[0], { status: 'in_progress', conclusion: null });
   input.state.runs.push({ ...run, id: 41, updated_at: '2026-10-29T12:00:00Z' });
   await readiness(input);
   assert.deepEqual(input.state.statuses.map(result => result.state), ['pending']);
   Object.assign(input.state.runs[0], { status: 'completed', conclusion: 'success' });
-  input.context.eventName = 'workflow_run'; input.context.payload = { workflow_run: { ...run } };
+  input.context.payload = { action: 'completed', workflow_run: { ...run } };
   await readiness(input);
   assert.deepEqual(input.state.statuses.map(result => result.state), ['pending', 'success']);
-  assert.equal(input.state.statuses[1].target_url, run.html_url);
+  assert.equal(input.state.statuses[1].target_url, attemptUrl());
 });
 
-test('terminal or inconsistent feature outcomes remain failures on PR events even with an older success', async () => {
+test('terminal or inconsistent feature outcomes remain failures on early workflow-run events even with an older success', async () => {
   for (const patch of ['failure', 'cancelled', 'skipped', 'action_required', 'timed_out'].map(conclusion => ({ conclusion }))
     .concat([{ status: 'completed', conclusion: null }, { status: 'unknown', conclusion: null },
       { status: 'in_progress', conclusion: 'success' }])) {
-    const input = prFixture(); Object.assign(input.state.runs[0], patch);
+    const input = activeRunFixture(); Object.assign(input.state.runs[0], patch);
     input.state.runs.push({ ...run, id: 41, updated_at: '2026-10-29T12:00:00Z' });
     await assert.rejects(readiness(input), /no successful authenticated/);
     assert.deepEqual(input.state.statuses.map(result => result.state), ['failure']);
@@ -181,7 +216,7 @@ test('waiting does not conceal a changed pipeline, missing trust or an API failu
         throw Object.assign(new Error('Synthetic GitHub dependency failure'), { status });
       }; }),
     ]) {
-      const input = prFixture();
+      const input = activeRunFixture();
       if (absent) input.state.runs = [];
       else Object.assign(input.state.runs[0], { status: 'queued', conclusion: null });
       mutate(input);
@@ -192,7 +227,7 @@ test('waiting does not conceal a changed pipeline, missing trust or an API failu
 });
 
 test('pending staged activation still authenticates the exact reviewed main definition', async () => {
-  const input = prFixture(); Object.assign(input.state.runs[0], { status: 'queued', conclusion: null });
+  const input = activeRunFixture(); Object.assign(input.state.runs[0], { status: 'queued', conclusion: null });
   input.state.featureWorkflow = REVIEWED_WORKFLOW_SHA;
   input.state.reviewedWorkflow = { type: 'file', sha: REVIEWED_WORKFLOW_SHA };
   await readiness(input);
@@ -201,21 +236,29 @@ test('pending staged activation still authenticates the exact reviewed main defi
     [{ owner: 'owner', repo: 'repo', path: REVIEWED_WORKFLOW_PATH, ref: trustedSha }]);
 });
 
-test('PR and workflow completion observations serialize on the same head without cancelling queued work', () => {
+test('all trusted run observations serialize on the same head and PR events are not triggers', () => {
   const yaml = fs.readFileSync(path.join(__dirname, '../.github/workflows/pr-readiness.yml'), 'utf8');
-  const block = yaml.match(/^concurrency:\n((?:[ \t]+[^\n]*\n)+)/m)?.[1];
-  assert.ok(block);
-  assert.match(block, /^  cancel-in-progress: false$/m);
-  assert.match(block, /^  queue: max$/m);
-  const group = block.match(/^  group: (.*?)\$\{\{\s*(.*?)\s*\}\}$/m);
-  assert.ok(group);
-  // Evaluate this workflow's property/fallback expression for both event shapes.
-  // No feature code, status mutation or GitHub API is executed by this check.
-  assert.match(group[2], /^[\w.]+(?:\s*\|\|\s*[\w.]+)*$/);
-  const key = event => group[1] + group[2].split('||').map(property => property.trim().split('.')
-    .reduce((value, part) => value?.[part], { github: { event, sha: trustedSha } })).find(Boolean);
-  assert.equal(key({ pull_request: { head: { sha: 'first-head' } } }), key({ workflow_run: { head_sha: 'first-head' } }));
-  assert.notEqual(key({ pull_request: { head: { sha: 'first-head' } } }), key({ workflow_run: { head_sha: 'other-head' } }));
+  assert.doesNotMatch(yaml, /pull_request_target|pull_request:/);
+  assert.match(yaml, /types: \[requested, in_progress, completed\]/);
+  assert.match(yaml, /group: readiness-\$\{\{ github.event.workflow_run.head_sha \}\}/);
+  assert.match(yaml, /cancel-in-progress: false/);
+  assert.match(yaml, /queue: max/);
+});
+
+test('delayed events from an older run cannot overwrite a newer verification', async () => {
+  const input=fixture(); input.state.runs.push({...run,id:43,status:'in_progress',conclusion:null});
+  await readiness(input);
+  assert.equal(input.state.statuses.length,0);
+  assert.match(input.state.notices[0],/newer feature verification/);
+  await assert.rejects(mergeEligibility(input), /no successful authenticated/);
+  input.context.payload={action:'in_progress',workflow_run:{...run,id:43}};
+  await readiness(input);
+  assert.equal(input.state.statuses.at(-1).state,'pending');
+  input.state.runs[1].status='completed'; input.state.runs[1].conclusion='success';
+  input.context.payload.action='completed'; await readiness(input);
+  assert.equal(input.state.statuses.at(-1).state,'success');
+  input.context.payload={action:'completed',workflow_run:{...run,id:42}};
+  await readiness(input); assert.equal(input.state.statuses.length,2);
 });
 
 test('one permitted approval suffices, with no restriction on the PR author', () => {
@@ -410,7 +453,7 @@ test('successful workflow completion publishes verification without creating a P
   assert.equal(input.state.created.length, 0);
   assert.equal(input.state.statuses.length, 1);
   assert.equal(input.state.statuses[0].state, 'success');
-  assert.equal(input.state.statuses[0].target_url, run.html_url);
+  assert.equal(input.state.statuses[0].target_url, attemptUrl());
   assert.equal(input.state.statuses[0].sha, 'head'); assert.equal(input.state.statuses[0].context, 'Test deployment verified');
 });
 
@@ -421,10 +464,15 @@ test('workflow verification works with no pull-request or branch-management API 
   assert.equal(input.state.created.length, 0);
 });
 
-test('PR events update readiness without opening another PR', async () => {
-  const input = fixture(); input.context.eventName = 'pull_request_target';
-  input.context.payload = { pull_request: input.state.pr }; await readiness(input);
-  assert.equal(input.state.statuses[0].state, 'success'); assert.equal(input.state.created.length, 0);
+test('PR and unsupported workflow events cannot invoke the privileged readiness controller', async () => {
+  for (const eventName of ['pull_request_target','pull_request','push']) {
+    const input=fixture(); input.context.eventName=eventName;
+    await assert.rejects(readiness(input), /Repository writes require/);
+    assert.equal(input.state.statuses.length,0);
+  }
+  const input=fixture(); input.context.payload.action='unknown';
+  await assert.rejects(readiness(input), /unsupported action/);
+  assert.equal(input.state.statuses.length,0);
 });
 
 test('untrusted repository and non-feature events cannot mint status', async () => {
@@ -434,7 +482,7 @@ test('untrusted repository and non-feature events cannot mint status', async () 
     { workflow_run: { ...run, head_branch: 'main' } },
     { pull_request: { head: { repo: { full_name: 'fork/repo' } } } },
   ]) {
-    const input = fixture(); input.context.payload = payload; await readiness(input);
+    const input = fixture(); input.context.payload = {action:'completed',...payload}; await readiness(input);
     assert.equal(input.state.statuses.length, 0); assert.equal(input.state.created.length, 0);
   }
 });

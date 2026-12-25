@@ -15,23 +15,26 @@ The owner approved applying Niobium.Invoicing's delivery safeguards to this depe
 | Trigger | Effect |
 | --- | --- |
 | Feature push | Build, coverage, test deployment, candidate and trusted integration |
-| PR opened or updated | Main-owned readiness verification, native review once configured, designated reviewer and author feedback handling |
+| Feature workflow requested, in progress or completed | Main-owned readiness status for the exact authenticated feature run |
+| PR opened or updated | Native review, designated reviewer and author feedback handling; no privileged PR event |
 | PR closed with `merged: true` into main | Production deployment, read-only check, conditional Contracts publication |
 | Closed unmerged PR | No production deployment or publication |
 | Direct main push | Prohibited by required protection; not a deployment trigger |
 
 Package publication compares the actual merge commit's Contracts tree with its first parent. Missing history fails. Unchanged Contracts skips restore/build/NuGet login/publication. Feature packages are no longer published. Production and package concurrency queues retain pending runs.
 
-A PR update can reach the main-owned readiness controller before its feature run
-starts or finishes. After authenticating the pipeline, the controller reports
-`Test deployment verified` as **pending** for that unfinished work. The controller
-job may finish successfully after reporting pending; this is not verification
-success and cannot satisfy the required custom status. The completed feature run
-triggers the normal full verification and publishes success or failure. Terminal
-failures, missing trusted evidence and pipeline/API errors still fail; merge-time
-validation never accepts pending work or borrows an older successful run.
-Readiness events for one feature SHA run serially without cancellation, preventing
-an earlier observation from overwriting a completed result with stale pending.
+GitHub's [public-repository default event policy blocks `pull_request_target`](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target).
+The redundant PR-open listener failed at startup in
+[51805908868](https://github.com/niobium-nz/Niobium.Notification/actions/runs/51805908868),
+while the trusted workflow-run controller independently certified the exact feature.
+Keep GitHub's protective policy in effect. Only trusted `workflow_run` requested,
+in-progress and completed observations now invoke the immutable-main controller.
+It authenticates the existing pipeline, re-reads the exact feature run, reports
+`Test deployment verified` as **pending** for unfinished verification, and reports
+success only after actual terminal required jobs and trusted harness. Missing or
+unverified completed evidence, terminal failure, pipeline/API errors remain failure;
+merge-time validation never accepts pending or borrows an older success. Each trusted status links its exact run and attempt; the controller reads the highest trusted Actions status watermark to prevent delayed older completions from overwriting pending even when GitHub's run-list index lags. The pre-merge check rejects an indexed run older than that watermark. Verification reads jobs for the exact attempt, so a partial rerun that lacks any required jobs must be rerun in full. Observations of one SHA run serially without cancellation. No feature code or artifact is executed by
+this privileged controller; the status and repository protection remain unchanged.
 
 ## Automatic review authorization and activation
 

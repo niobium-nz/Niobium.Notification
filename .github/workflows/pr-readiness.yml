@@ -1,22 +1,19 @@
 name: PR readiness
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
   workflow_run:
     workflows: [Azure Deployment]
-    types: [completed]
+    types: [requested, in_progress, completed]
 
 permissions:
   contents: read
   actions: read
   statuses: write
 
-# Serialize observations and status writes for one feature head. Otherwise an
-# earlier PR event could overwrite completed verification with a stale pending.
+# Serialize observations and status writes for one feature head. Re-read the
+# exact run using immutable main policy instead of trusting event-time status.
 concurrency:
-  group: readiness-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || github.sha }}
+  group: readiness-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: false
   queue: max
 
