@@ -8,7 +8,8 @@ const { approvedHead, eligibleRun, testedRun, mergeEligibility, readiness, PIPEL
   REVIEWED_WORKFLOW_PATH, REVIEWED_WORKFLOW_SHA, REVIEWED_PIPELINE_BASE } = require('./delivery-policy.cjs');
 const { contractsChanged } = require('./package-policy.cjs');
 const trustedSha = 'a'.repeat(40);
-const run = { id: 42, head_sha: 'head', event: 'push', head_branch: 'feature/test', status: 'completed', conclusion: 'success',
+const attemptUrl = (id=42,attempt=1) => `https://github.com/owner/repo/actions/runs/${id}/attempts/${attempt}`;
+const run = { id: 42, run_attempt: 1, head_sha: 'head', event: 'push', head_branch: 'feature/test', status: 'completed', conclusion: 'success',
   head_repository: { full_name: 'owner/repo' }, path: '.github/workflows/azure-deploy.yml',
   updated_at: '2026-10-30T12:00:00Z', html_url: 'https://github.com/owner/repo/actions/runs/42' };
 
@@ -22,14 +23,14 @@ function fixture() {
       { name: 'Verify trusted deployed integration', conclusion: 'success',
         steps: [{ name: `Run trusted deployed integration tests at ${trustedSha}`, conclusion: 'success' }] }],
     comparison: { status: 'ahead' },
-    created: [], statuses: [], notices: [], contentReads: [], tamperedPath: null, missingTrustedPath: null,
+    created: [], statuses: [], attemptQueries: [], notices: [], contentReads: [], tamperedPath: null, missingTrustedPath: null,
     featureWorkflow: null, reviewedWorkflow: null, changedBaseline: null, stageReadError: null,
     activated: false, featureHelper: null,
   };
   const github = {
-    paginate: async (method, args) => { if (method === 'runs') assert.equal(args.head_sha, 'head'); return state[method]; },
+    paginate: async (method, args) => { if (method === 'runs') assert.equal(args.head_sha, 'head'); if(method === 'jobs') state.attemptQueries.push(args.attempt_number); return state[method]; },
     rest: {
-      actions: { listWorkflowRuns: 'runs', listJobsForWorkflowRun: 'jobs' },
+      actions: { listWorkflowRuns: 'runs', listJobsForWorkflowRunAttempt: 'jobs' },
       pulls: { get: async () => ({ data: state.pr }), listReviews: 'reviews',
         create: async args => { state.created.push(args); throw new Error('Readiness must never create a PR.'); } },
       repos: {
@@ -55,7 +56,7 @@ function fixture() {
           }
           return { data: { type: 'file', sha } };
         },
-        compareCommits: async () => ({ data: state.comparison }), createCommitStatus: async status => state.statuses.push(status),
+        compareCommits: async () => ({ data: state.comparison }), listCommitStatusesForRef:'statuses', createCommitStatus: async status => state.statuses.push({...status,creator:{id:41898282,login:'github-actions[bot]'}}),
       },
     },
   };
@@ -138,14 +139,39 @@ test('an early workflow-run event reports pending for absent or active verificat
   }
 });
 
-test('new requested run not yet indexed cannot borrow an older successful run', async () => {
+test('new requested run not yet indexed cannot borrow an older successful run or be overwritten by delayed completion', async () => {
   const input=fixture(); input.context.payload={action:'requested',workflow_run:{...run,id:43}};
   await readiness(input);
   assert.equal(input.state.statuses.at(-1).state,'pending');
+  assert.equal(input.state.statuses.at(-1).target_url,attemptUrl(43));
   assert.equal(input.state.contentReads.length,PIPELINE_FILES.length*2);
-  input.context.payload.action='completed';
+  input.context.payload={action:'completed',workflow_run:{...run}};
+  await readiness(input); assert.equal(input.state.statuses.length,1);
+  await assert.rejects(mergeEligibility(input),/no successful authenticated/);
+  input.context.payload={action:'completed',workflow_run:{...run,id:43}};
   await assert.rejects(readiness(input),/no successful authenticated/);
   assert.equal(input.state.statuses.at(-1).state,'failure');
+});
+
+test('same run rerun attempt watermark blocks delayed older completion and pre-merge until new exact attempt passes', async () => {
+  const input=fixture(); await readiness(input);
+  input.context.payload={action:'in_progress',workflow_run:{...run,run_attempt:2}};
+  await readiness(input); assert.equal(input.state.statuses.at(-1).target_url,attemptUrl(42,2));
+  assert.equal(input.state.statuses.at(-1).state,'pending');
+  input.context.payload={action:'completed',workflow_run:{...run}};
+  await readiness(input); assert.equal(input.state.statuses.length,2);
+  await assert.rejects(mergeEligibility(input),/no successful authenticated/);
+  input.state.runs[0].run_attempt=2;
+  input.context.payload={action:'completed',workflow_run:{...run,run_attempt:2}};
+  await readiness(input); assert.equal(input.state.statuses.at(-1).state,'success');
+  assert.equal(input.state.attemptQueries.at(-1),2);
+  assert.equal((await mergeEligibility(input)).run.run_attempt,2);
+});
+
+test('only trusted Actions status records create a run-attempt watermark', async () => {
+  const input=fixture(); input.state.statuses.push({context:'Test deployment verified',target_url:attemptUrl(99),creator:{id:1,login:'other'}});
+  await readiness(input); assert.equal(input.state.statuses.at(-1).state,'success');
+  assert.equal(input.state.statuses.at(-1).target_url,attemptUrl());
 });
 
 test('an unfinished latest run cannot borrow an older success and later completion replaces pending with verified success', async () => {
@@ -157,7 +183,7 @@ test('an unfinished latest run cannot borrow an older success and later completi
   input.context.payload = { action: 'completed', workflow_run: { ...run } };
   await readiness(input);
   assert.deepEqual(input.state.statuses.map(result => result.state), ['pending', 'success']);
-  assert.equal(input.state.statuses[1].target_url, run.html_url);
+  assert.equal(input.state.statuses[1].target_url, attemptUrl());
 });
 
 test('terminal or inconsistent feature outcomes remain failures on early workflow-run events even with an older success', async () => {
@@ -427,7 +453,7 @@ test('successful workflow completion publishes verification without creating a P
   assert.equal(input.state.created.length, 0);
   assert.equal(input.state.statuses.length, 1);
   assert.equal(input.state.statuses[0].state, 'success');
-  assert.equal(input.state.statuses[0].target_url, run.html_url);
+  assert.equal(input.state.statuses[0].target_url, attemptUrl());
   assert.equal(input.state.statuses[0].sha, 'head'); assert.equal(input.state.statuses[0].context, 'Test deployment verified');
 });
 

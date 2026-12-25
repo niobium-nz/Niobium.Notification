@@ -82,20 +82,53 @@ async function authenticatePipeline(github, owner, repo, featureSha, trustedSha)
   }
 }
 
-async function testedRun(github, owner, repo, sha, trustedSha, runId, allowPending = false) {
+const STATUS_CONTEXT = 'Test deployment verified';
+const ACTIONS_CREATOR_ID = 41898282; // github-actions[bot] (verified repository status creator)
+function runKey(run) {
+  if (!Number.isSafeInteger(run?.id) || run.id <= 0 || !Number.isSafeInteger(run?.run_attempt) || run.run_attempt <= 0) {
+    throw new Error('Missing immutable workflow run/attempt identity.');
+  }
+  return {id: run.id, attempt: run.run_attempt};
+}
+function compareKey(a, b) { return a.id - b.id || a.attempt - b.attempt; }
+function attemptUrl(owner, repo, key) { return `https://github.com/${owner}/${repo}/actions/runs/${key.id}/attempts/${key.attempt}`; }
+
+// The required commit status is the durable, main-controller-owned observation.
+// Listing all trusted status records retains the highest watermark even if the
+// Actions run-list index is temporarily behind a newer requested run/attempt.
+async function observedWatermark(github, owner, repo, sha) {
+  const statuses = await github.paginate(github.rest.repos.listCommitStatusesForRef, {owner, repo, ref: sha, per_page: 100});
+  let latest;
+  const prefix = `https://github.com/${owner}/${repo}/actions/runs/`;
+  for (const status of statuses) {
+    if (status.context !== STATUS_CONTEXT || status.creator?.id !== ACTIONS_CREATOR_ID || status.creator?.login !== 'github-actions[bot]') continue;
+    if (!status.target_url?.startsWith(prefix)) continue; // legacy status without a run link
+    const match = /^(\d+)(?:\/attempts\/(\d+))?$/.exec(status.target_url.slice(prefix.length));
+    if (!match) continue;
+    const key = runKey({id: Number(match[1]), run_attempt: Number(match[2] ?? 1)});
+    if (!latest || compareKey(key,latest) > 0) latest = key;
+  }
+  return latest;
+}
+
+async function testedRun(github, owner, repo, sha, trustedSha, eventKey, allowPending = false) {
+  const watermark = await observedWatermark(github, owner, repo, sha);
+  if (eventKey && watermark && compareKey(eventKey, watermark) < 0) throw new VerificationSuperseded();
   const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
     owner, repo, workflow_id: WORKFLOW, event: 'push', head_sha: sha, per_page: 100,
   });
-  // Only the latest run (not a delayed event or an older success) may write
-  // readiness for this SHA. For reruns of the same ID, API returns latest attempt.
-  const latest = [...runs].sort((a, b) => b.id - a.id)[0];
-  if (runId && latest && latest.id > runId) throw new VerificationSuperseded();
-  const candidates = latest && (!runId || latest.id === runId) ? [latest] : [];
-  // An initial trusted workflow-run observation may precede the run-list index.
-  if (allowPending && (!latest || (runId && latest.id < runId))) {
+  const latest = [...runs].sort((a, b) => compareKey(runKey(b),runKey(a)))[0];
+  const latestKey = latest && runKey(latest);
+  if (eventKey && latestKey && compareKey(latestKey,eventKey) > 0) throw new VerificationSuperseded();
+  const required = eventKey && (!watermark || compareKey(eventKey,watermark) >= 0) ? eventKey : watermark;
+  const indexed = latestKey && (!required || compareKey(latestKey,required) >= 0);
+  // A new requested attempt may not yet appear in the run index. Its own status
+  // must be pending, and merge-time verification cannot borrow prior evidence.
+  if (allowPending && !indexed) {
     await authenticatePipeline(github, owner, repo, sha, trustedSha);
     throw new VerificationPending();
   }
+  const candidates = indexed && (!eventKey || compareKey(latestKey,eventKey) === 0) ? [latest] : [];
   for (const run of candidates) {
     if (!featureRun(run, sha, `${owner}/${repo}`)) continue;
     await authenticatePipeline(github, owner, repo, sha, trustedSha);
@@ -103,8 +136,8 @@ async function testedRun(github, owner, repo, sha, trustedSha, runId, allowPendi
       throw new VerificationPending();
     }
     if (!eligibleRun(run, sha, `${owner}/${repo}`)) continue;
-    const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-      owner, repo, run_id: run.id, filter: 'latest', per_page: 100,
+    const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+      owner, repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
     });
     if (!REQUIRED_JOBS.every(name => jobs.some(job => job.name === name && job.conclusion === 'success'))) continue;
     const deployment = jobs.find(job => job.name === REQUIRED_JOBS[1]);
@@ -147,30 +180,32 @@ async function readiness({ github, context, core, trustedSha, workflowRef }) {
   const action = context.payload.action;
   if (!eventRun || eventRun.head_repository?.full_name !== `${owner}/${repo}` ||
       eventRun.event !== 'push' || eventRun.head_branch === 'main') return;
-  if (!['requested', 'in_progress', 'completed'].includes(action) || !Number.isSafeInteger(eventRun.id) || eventRun.id <= 0 || !eventRun.head_sha) {
+  if (!['requested', 'in_progress', 'completed'].includes(action) || !eventRun.head_sha) {
     throw new Error('Missing feature workflow identity or unsupported action.');
   }
   const sha = eventRun.head_sha;
+  const key = runKey(eventRun);
+  const target_url = attemptUrl(owner,repo,key);
   let run;
   try {
-    run = await testedRun(github, owner, repo, sha, trustedSha, eventRun.id, action !== 'completed');
+    run = await testedRun(github, owner, repo, sha, trustedSha, key, action !== 'completed');
   } catch (error) {
     if (error instanceof VerificationSuperseded) {
       core.notice(error.message);
       return;
     }
     if (error instanceof VerificationPending) {
-      await github.rest.repos.createCommitStatus({ owner, repo, sha, state: 'pending', context: 'Test deployment verified',
+      await github.rest.repos.createCommitStatus({ owner, repo, sha, state: 'pending', context: STATUS_CONTEXT, target_url,
         description: 'Waiting for this commit to finish authenticated feature verification.' });
       core.notice(error.message);
       return;
     }
-    await github.rest.repos.createCommitStatus({ owner, repo, sha, state: 'failure', context: 'Test deployment verified',
+    await github.rest.repos.createCommitStatus({ owner, repo, sha, state: 'failure', context: STATUS_CONTEXT, target_url,
       description: 'A successful run with the trusted main pipeline definition is required.' });
     throw error;
   }
-  await github.rest.repos.createCommitStatus({ owner, repo, sha, state: 'success', context: 'Test deployment verified',
-    description: 'This commit passed the authenticated deployed integration workflow.', target_url: run.html_url });
+  await github.rest.repos.createCommitStatus({ owner, repo, sha, state: 'success', context: STATUS_CONTEXT, target_url,
+    description: 'This commit passed the authenticated deployed integration workflow.' });
   core.notice(`Feature commit is eligible for review: ${run.html_url}`);
 }
 

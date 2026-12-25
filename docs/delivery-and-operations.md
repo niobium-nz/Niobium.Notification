@@ -33,9 +33,7 @@ It authenticates the existing pipeline, re-reads the exact feature run, reports
 `Test deployment verified` as **pending** for unfinished verification, and reports
 success only after actual terminal required jobs and trusted harness. Missing or
 unverified completed evidence, terminal failure, pipeline/API errors remain failure;
-merge-time validation never accepts pending or borrows an older success. Older
-run events cannot overwrite the latest run's status, and observations of one SHA
-run serially without cancellation. No feature code or artifact is executed by
+merge-time validation never accepts pending or borrows an older success. Each trusted status links its exact run and attempt; the controller reads the highest trusted Actions status watermark to prevent delayed older completions from overwriting pending even when GitHub's run-list index lags. The pre-merge check rejects an indexed run older than that watermark. Verification reads jobs for the exact attempt, so a partial rerun that lacks any required jobs must be rerun in full. Observations of one SHA run serially without cancellation. No feature code or artifact is executed by
 this privileged controller; the status and repository protection remain unchanged.
 
 ## Automatic review authorization and activation
