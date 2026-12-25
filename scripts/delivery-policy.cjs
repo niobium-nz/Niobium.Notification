@@ -23,6 +23,9 @@ const ACTIVE_RUN_STATES = new Set(['queued', 'in_progress', 'waiting', 'pending'
 class VerificationPending extends Error {
   constructor() { super('The current feature verification has not completed.'); }
 }
+class VerificationSuperseded extends Error {
+  constructor() { super('A newer feature verification owns readiness for this head.'); }
+}
 
 function featureRun(run, sha, repository) {
   return run.head_sha === sha && run.event === 'push' && run.head_branch !== 'main' &&
@@ -83,19 +86,20 @@ async function testedRun(github, owner, repo, sha, trustedSha, runId, allowPendi
   const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
     owner, repo, workflow_id: WORKFLOW, event: 'push', head_sha: sha, per_page: 100,
   });
-  // A failed triggering run must not borrow success from an older run of the same SHA.
-  const candidates = runId ? runs.filter(run => run.id === runId) :
-    [...runs].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)).slice(0, 1);
-  // A PR synchronization may arrive before its push run is visible. Authenticate
-  // the pipeline even while waiting; missing or changed trust is still failure.
-  if (allowPending && !runId && candidates.length === 0) {
+  // Only the latest run (not a delayed event or an older success) may write
+  // readiness for this SHA. For reruns of the same ID, API returns latest attempt.
+  const latest = [...runs].sort((a, b) => b.id - a.id)[0];
+  if (runId && latest && latest.id > runId) throw new VerificationSuperseded();
+  const candidates = latest && (!runId || latest.id === runId) ? [latest] : [];
+  // An initial trusted workflow-run observation may precede the run-list index.
+  if (allowPending && (!latest || (runId && latest.id < runId))) {
     await authenticatePipeline(github, owner, repo, sha, trustedSha);
     throw new VerificationPending();
   }
   for (const run of candidates) {
     if (!featureRun(run, sha, `${owner}/${repo}`)) continue;
     await authenticatePipeline(github, owner, repo, sha, trustedSha);
-    if (allowPending && !runId && run.conclusion === null && ACTIVE_RUN_STATES.has(run.status)) {
+    if (allowPending && run.conclusion === null && ACTIVE_RUN_STATES.has(run.status)) {
       throw new VerificationPending();
     }
     if (!eligibleRun(run, sha, `${owner}/${repo}`)) continue;
@@ -134,22 +138,27 @@ async function mergeEligibility({ github, context, pullNumber }) {
 async function readiness({ github, context, core, trustedSha, workflowRef }) {
   const { owner, repo } = context.repo;
   const mainRef = 'refs/heads/main';
-  if (!['workflow_run', 'pull_request_target'].includes(context.eventName) || context.ref !== mainRef ||
+  if (context.eventName !== 'workflow_run' || context.ref !== mainRef ||
       context.sha !== trustedSha || !/^[0-9a-f]{40}$/.test(trustedSha ?? '') ||
       workflowRef !== `${owner}/${repo}/.github/workflows/pr-readiness.yml@${mainRef}`) {
     throw new Error('Repository writes require the controller defined by the immutable main workflow commit.');
   }
-  const pr = context.payload.pull_request;
   const eventRun = context.payload.workflow_run;
-  if (pr && pr.head.repo?.full_name !== `${owner}/${repo}`) return;
-  if (eventRun && (eventRun.head_repository?.full_name !== `${owner}/${repo}` || eventRun.event !== 'push' || eventRun.head_branch === 'main')) return;
-  const sha = pr?.head.sha ?? eventRun?.head_sha;
-  if (!sha) throw new Error('Missing feature commit.');
+  const action = context.payload.action;
+  if (!eventRun || eventRun.head_repository?.full_name !== `${owner}/${repo}` ||
+      eventRun.event !== 'push' || eventRun.head_branch === 'main') return;
+  if (!['requested', 'in_progress', 'completed'].includes(action) || !Number.isSafeInteger(eventRun.id) || eventRun.id <= 0 || !eventRun.head_sha) {
+    throw new Error('Missing feature workflow identity or unsupported action.');
+  }
+  const sha = eventRun.head_sha;
   let run;
   try {
-    run = await testedRun(github, owner, repo, sha, trustedSha, eventRun?.id,
-      context.eventName === 'pull_request_target' && !!pr && !eventRun);
+    run = await testedRun(github, owner, repo, sha, trustedSha, eventRun.id, action !== 'completed');
   } catch (error) {
+    if (error instanceof VerificationSuperseded) {
+      core.notice(error.message);
+      return;
+    }
     if (error instanceof VerificationPending) {
       await github.rest.repos.createCommitStatus({ owner, repo, sha, state: 'pending', context: 'Test deployment verified',
         description: 'Waiting for this commit to finish authenticated feature verification.' });
