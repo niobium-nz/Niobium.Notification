@@ -35,12 +35,12 @@
     <PackageReference Include="Azure.Monitor.OpenTelemetry.Exporter" Version="1.8.3" />
     <PackageReference Include="Microsoft.Azure.Functions.Worker.Extensions.Http.AspNetCore" Version="2.1.1" />
     <PackageReference Include="Microsoft.Azure.Functions.Worker.Sdk" Version="2.1.0" />
-    <PackageReference Include="Niobium.Platform.Functions" Version="4.2.70" />
-    <PackageReference Include="Niobium.Platform.StorageTable" Version="4.2.70" />
-    <PackageReference Include="Niobium.Platform.Blob" Version="4.2.70" />
-    <PackageReference Include="Niobium.Platform.ServiceBus" Version="4.2.70" />
-    <PackageReference Include="Niobium.Platform.Notification.Email.Resend" Version="4.2.70" />
-    <PackageReference Include="Niobium.Platform.Captcha.Recaptcha" Version="4.2.70" />
+    <PackageReference Include="Niobium.Platform.Functions" Version="5.0.139" />
+    <PackageReference Include="Niobium.Platform.StorageTable" Version="5.0.142" />
+    <PackageReference Include="Niobium.Platform.Blob" Version="5.0.142" />
+    <PackageReference Include="Niobium.Platform.ServiceBus" Version="5.0.142" />
+    <PackageReference Include="Niobium.Platform.Notification.Email.Resend" Version="5.0.139" />
+    <PackageReference Include="Niobium.Platform.Captcha.Recaptcha" Version="5.0.139" />
   </ItemGroup>
   
   <ItemGroup>

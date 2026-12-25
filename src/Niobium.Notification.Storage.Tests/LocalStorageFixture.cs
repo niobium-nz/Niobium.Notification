@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Reflection;
 using Azure;
 using Azure.Data.Tables;
@@ -43,9 +42,9 @@ internal sealed class LocalStorageFixture : IAsyncDisposable
     private readonly IsolatedTables tables;
     private readonly IsolatedBlobs blobs;
     private readonly Mock<IAzureTableClientFactory> tableFactory = new(MockBehavior.Strict);
-    private readonly ConcurrentDictionary<string, BlobServiceClient> clients;
     private readonly Type factoryType;
-    private readonly string cacheKey;
+    private readonly object configuredClients;
+    private readonly IOptions<StorageBlobOptions> blobOptions;
 
     public LocalStorageFixture()
     {
@@ -55,12 +54,24 @@ internal sealed class LocalStorageFixture : IAsyncDisposable
         blobs = new(blobUri, new("devstoreaccount1", EmulatorKey), "notification-test-" + Guid.NewGuid().ToString("N"));
         tableFactory.Setup(f => f.CreateClientAsync(It.IsAny<IEnumerable<DatabasePermissions>>(), nameof(NotificationSubmission), It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(tables);
         tableFactory.Setup(f => f.CreateClientAsync(It.IsAny<IEnumerable<DatabasePermissions>>(), nameof(NotificationReceipt), It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(tables);
-        // Pinned internal factory has no injectable client constructor. Substitute only
-        // this isolated cache entry; the actual framework Blob repository performs I/O.
+        // Test-only adapter seam: the real framework Blob repository performs I/O.
+        // 5.0.142 uses one configured-client cache per DI host, keyed by effective
+        // endpoint, identity and transport settings. Seed only this fixture-owned
+        // instance with an isolated, shared-key Azurite client. Never resolve
+        // cloud credentials or replace behavior through a process-global cache.
         factoryType = typeof(StorageBlobOptions).Assembly.GetType("Niobium.File.Blob.AzureBlobClientFactory", throwOnError: true)!;
-        clients = (ConcurrentDictionary<string, BlobServiceClient>)factoryType.GetField("clients", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
-        cacheKey = blobUri.AbsoluteUri.TrimEnd('/') + "/" + Guid.NewGuid().ToString("N");
-        bool added = clients.TryAdd(cacheKey, blobs);
+        Type cacheType = factoryType.GetNestedType("ConfiguredClients", BindingFlags.NonPublic)!;
+        configuredClients = Activator.CreateInstance(cacheType, nonPublic: true)!;
+        string endpoint = blobUri.AbsoluteUri.TrimEnd('/');
+        StorageBlobOptions options = new() { FullyQualifiedDomainName = endpoint };
+        blobOptions = Options.Create(options);
+        Type keyType = cacheType.GetNestedType("ClientKey", BindingFlags.NonPublic)!;
+        object key = Activator.CreateInstance(keyType,
+            [new Uri(endpoint), null, options.EnableInteractiveIdentity,
+                options.MaxRetries, options.MaxDelay, options.ConnectionIdleTimeout])!;
+        object clients = cacheType.GetField("clients", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(configuredClients)!;
+        bool added = (bool)clients.GetType().GetMethod("TryAdd")!.Invoke(clients,
+            [key, new Lazy<BlobServiceClient>(() => blobs)])!;
         Assert.IsTrue(added);
     }
 
@@ -91,11 +102,12 @@ internal sealed class LocalStorageFixture : IAsyncDisposable
     public IFileService Files()
     {
         object factory = Activator.CreateInstance(factoryType,
-            Options.Create(new StorageBlobOptions { FullyQualifiedDomainName = cacheKey }),
+            blobOptions,
             new ConfigurationBuilder().Build(),
-            new Lazy<IAuthenticator>(() => throw new AssertFailedException("Identity access is forbidden in a local fixture.")))!;
+            new Lazy<IAuthenticator>(() => throw new AssertFailedException("Identity access is forbidden in a local fixture.")),
+            configuredClients)!;
         Type repositoryType = typeof(StorageBlobOptions).Assembly.GetType("Niobium.File.Blob.CloudBlobRepository", throwOnError: true)!;
-        return (IFileService)Activator.CreateInstance(repositoryType, factory)!;
+        return (IFileService)Activator.CreateInstance(repositoryType, factory, blobOptions)!;
     }
 
     public NotificationSubmissionDomain Domain(string partition, string id, IRepository<NotificationSubmission>? repository = null)
@@ -122,8 +134,8 @@ internal sealed class LocalStorageFixture : IAsyncDisposable
         }
         finally
         {
-            try { await Container.DeleteIfExistsAsync(); }
-            finally { bool removed = clients.TryRemove(cacheKey, out _); Assert.IsTrue(removed); }
+            await Container.DeleteIfExistsAsync();
+            // The cache belongs to this fixture only; no process-wide entry to remove.
         }
     }
 
