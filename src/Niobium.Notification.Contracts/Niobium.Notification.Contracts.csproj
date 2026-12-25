@@ -28,7 +28,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Niobium.Abstractions" Version="4.2.66" />
-    <PackageReference Include="Niobium.Messaging" Version="4.2.66" />
+    <PackageReference Include="Niobium.Abstractions" Version="5.0.139" />
+    <PackageReference Include="Niobium.Messaging" Version="5.0.139" />
   </ItemGroup>
 </Project>
